@@ -1,0 +1,81 @@
+// Module: cms
+// Website content: pages, blog posts, FAQs and testimonials, in English and
+// Urdu, with SEO fields (PRD §4).
+
+model CmsPage {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  slug           String
+  locale         PreferredLanguage
+  title          String
+  /// Markdown.
+  body           String
+  seoTitle       String?           @map("seo_title")
+  seoDescription String?           @map("seo_description")
+  status         ContentStatus     @default(DRAFT)
+  publishedAt    DateTime?         @map("published_at") @db.Timestamptz(3)
+  updatedById    String            @map("updated_by_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([slug, locale])
+  @@map("cms_pages")
+}
+
+model BlogPost {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  slug           String
+  locale         PreferredLanguage
+  title          String
+  excerpt        String?
+  body           String
+  coverFileId    String?           @map("cover_file_id") @db.Uuid
+  authorName     String            @map("author_name")
+  tags           String[]
+  seoTitle       String?           @map("seo_title")
+  seoDescription String?           @map("seo_description")
+  status         ContentStatus     @default(DRAFT)
+  publishedAt    DateTime?         @map("published_at") @db.Timestamptz(3)
+  updatedById    String            @map("updated_by_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([slug, locale])
+  @@index([status, publishedAt])
+  @@map("blog_posts")
+}
+
+model Faq {
+  id        String            @id @default(uuid(7)) @db.Uuid
+  locale    PreferredLanguage
+  category  String
+  question  String
+  answer    String
+  sortOrder Int               @default(0) @map("sort_order") @db.SmallInt
+  published Boolean           @default(true)
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([locale, published, sortOrder])
+  @@map("faqs")
+}
+
+model Testimonial {
+  id         String            @id @default(uuid(7)) @db.Uuid
+  locale     PreferredLanguage
+  authorName String            @map("author_name")
+  authorRole String?           @map("author_role")
+  quote      String
+  published  Boolean           @default(true)
+  sortOrder  Int               @default(0) @map("sort_order") @db.SmallInt
+  createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([locale, published, sortOrder])
+  @@map("testimonials")
+}
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}

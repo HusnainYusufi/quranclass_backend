@@ -1,0 +1,294 @@
+// Module: learning
+// Quran reference data, curricula, lesson assignments, assessments, progress
+// and certificates (PRD §13–§15). Only references (surah, ayah, juz) are
+// stored; Quranic text comes from a verified source in the reader.
+
+model Surah {
+  /// 1 to 114.
+  number          Int             @id @db.SmallInt
+  nameArabic      String          @map("name_arabic")
+  nameEnglish     String          @map("name_english")
+  transliteration String
+  ayahCount       Int             @map("ayah_count") @db.SmallInt
+  revelation      RevelationPlace
+
+  @@map("surahs")
+}
+
+enum RevelationPlace {
+  MECCAN
+  MEDINAN
+}
+
+model Juz {
+  /// 1 to 30.
+  number     Int @id @db.SmallInt
+  startSurah Int @map("start_surah") @db.SmallInt
+  startAyah  Int @map("start_ayah") @db.SmallInt
+
+  @@map("juz")
+}
+
+/// A program of lessons, published only after academic review (PRD §13).
+model Curriculum {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  specialization Specialization
+  level          LearnerLevel
+  title          String
+  titleUr        String?          @map("title_ur")
+  description    String?
+  status         CurriculumStatus @default(DRAFT)
+  createdById    String           @map("created_by_id") @db.Uuid
+  reviewedById   String?          @map("reviewed_by_id") @db.Uuid
+  publishedAt    DateTime?        @map("published_at") @db.Timestamptz(3)
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  lessons Lesson[]
+
+  @@index([specialization, status])
+  @@map("curricula")
+}
+
+enum CurriculumStatus {
+  DRAFT
+  IN_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+model Lesson {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  curriculumId String     @map("curriculum_id") @db.Uuid
+  sequence     Int        @db.SmallInt
+  title        String
+  titleUr      String?    @map("title_ur")
+  objectives   String?
+  content      String?
+  lessonType   LessonType @map("lesson_type")
+  surahNumber  Int?       @map("surah_number") @db.SmallInt
+  fromAyah     Int?       @map("from_ayah") @db.SmallInt
+  toAyah       Int?       @map("to_ayah") @db.SmallInt
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  curriculum  Curriculum         @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
+  assignments LessonAssignment[]
+
+  @@unique([curriculumId, sequence])
+  @@map("lessons")
+}
+
+/// Sabaq is the new lesson, Sabqi recent revision, Manzil long-term revision.
+enum LessonType {
+  SABAQ
+  SABQI
+  MANZIL
+  QAIDA_LESSON
+  NAZRA
+  TAJWEED
+  REVISION
+}
+
+/// What the student studies in a session; shown in the classroom (PRD §13).
+model LessonAssignment {
+  id               String           @id @default(uuid(7)) @db.Uuid
+  sessionId        String?          @unique @map("session_id") @db.Uuid
+  studentId        String           @map("student_id") @db.Uuid
+  teacherId        String           @map("teacher_id") @db.Uuid
+  lessonId         String?          @map("lesson_id") @db.Uuid
+  lessonType       LessonType       @map("lesson_type")
+  juz              Int?             @db.SmallInt
+  surahNumber      Int?             @map("surah_number") @db.SmallInt
+  fromAyah         Int?             @map("from_ayah") @db.SmallInt
+  toAyah           Int?             @map("to_ayah") @db.SmallInt
+  /// Mushaf page (15-line, 604 pages).
+  page             Int?             @db.SmallInt
+  previousRevision String?          @map("previous_revision")
+  instructions     String?
+  assignedFor      DateTime         @map("assigned_for") @db.Date
+  status           AssignmentStatus @default(ASSIGNED)
+  createdById      String           @map("created_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  session    ClassSession?  @relation(fields: [sessionId], references: [id])
+  student    StudentProfile @relation(fields: [studentId], references: [id])
+  lesson     Lesson?        @relation(fields: [lessonId], references: [id])
+  assessment Assessment?
+
+  @@index([studentId, assignedFor])
+  @@index([teacherId, assignedFor])
+  @@map("lesson_assignments")
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  COMPLETED
+  CANCELLED
+}
+
+/// The Ustad's structured assessment of one session (PRD §14).
+model Assessment {
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  sessionId            String            @unique @map("session_id") @db.Uuid
+  assignmentId         String?           @unique @map("assignment_id") @db.Uuid
+  studentId            String            @map("student_id") @db.Uuid
+  teacherId            String            @map("teacher_id") @db.Uuid
+  status               AssessmentStatus  @default(DRAFT)
+  recitationMistakes   Int               @default(0) @map("recitation_mistakes") @db.SmallInt
+  hesitations          Int               @default(0) @db.SmallInt
+  tajweedMistakes      Int               @default(0) @map("tajweed_mistakes") @db.SmallInt
+  teacherPrompts       Int               @default(0) @map("teacher_prompts") @db.SmallInt
+  /// Ratings 1 to 5.
+  fluency              Int?              @db.SmallInt
+  pronunciation        Int?              @db.SmallInt
+  memorizationAccuracy Int?              @map("memorization_accuracy") @db.SmallInt
+  preparation          Int?              @db.SmallInt
+  lessonType           LessonType?       @map("lesson_type")
+  completedSurah       Int?              @map("completed_surah") @db.SmallInt
+  completedFromAyah    Int?              @map("completed_from_ayah") @db.SmallInt
+  completedToAyah      Int?              @map("completed_to_ayah") @db.SmallInt
+  result               AssessmentResult?
+  homework             String?
+  nextLesson           String?           @map("next_lesson")
+  notes                String?
+  /// Visible only to staff with assessments.review.
+  supervisorNotes      String?           @map("supervisor_notes")
+  revision             Int               @default(0) @db.SmallInt
+  submittedAt          DateTime?         @map("submitted_at") @db.Timestamptz(3)
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  session    ClassSession         @relation(fields: [sessionId], references: [id])
+  assignment LessonAssignment?    @relation(fields: [assignmentId], references: [id])
+  student    StudentProfile       @relation(fields: [studentId], references: [id])
+  mistakes   MistakeRecord[]
+  revisions  AssessmentRevision[]
+  progress   ProgressRecord[]
+
+  @@index([studentId, createdAt])
+  @@index([teacherId, createdAt])
+  @@map("assessments")
+}
+
+enum AssessmentStatus {
+  DRAFT
+  SUBMITTED
+}
+
+enum AssessmentResult {
+  PASSED
+  REPEAT_PARTIAL
+  REPEAT_COMPLETE
+  ADDITIONAL_ASSESSMENT
+}
+
+/// A correction made after submission, with the previous values (PRD §14).
+model AssessmentRevision {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  assessmentId String   @map("assessment_id") @db.Uuid
+  revision     Int      @db.SmallInt
+  previous     Json
+  reason       String
+  editedById   String   @map("edited_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentId, revision])
+  @@map("assessment_revisions")
+}
+
+model MistakeRecord {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  assessmentId String      @map("assessment_id") @db.Uuid
+  surahNumber  Int         @map("surah_number") @db.SmallInt
+  ayahNumber   Int         @map("ayah_number") @db.SmallInt
+  kind         MistakeKind
+  note         String?
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([assessmentId])
+  @@map("mistake_records")
+}
+
+enum MistakeKind {
+  RECITATION
+  TAJWEED
+  HESITATION
+  PROMPT
+}
+
+/// A passed ayah range. Progress merges overlapping ranges, and keeps
+/// memorization apart from revision (AC-23).
+model ProgressRecord {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  studentId    String       @map("student_id") @db.Uuid
+  assessmentId String       @map("assessment_id") @db.Uuid
+  teacherId    String       @map("teacher_id") @db.Uuid
+  kind         ProgressKind
+  surahNumber  Int          @map("surah_number") @db.SmallInt
+  fromAyah     Int          @map("from_ayah") @db.SmallInt
+  toAyah       Int          @map("to_ayah") @db.SmallInt
+  recordedAt   DateTime     @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  student    StudentProfile @relation(fields: [studentId], references: [id])
+  assessment Assessment     @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, kind, surahNumber])
+  @@map("progress_records")
+}
+
+enum ProgressKind {
+  MEMORIZATION
+  REVISION
+  NAZRA
+}
+
+/// Unique number and a public QR verification code (PRD §15). Hifz
+/// certificates need academic approval and are never issued automatically.
+model Certificate {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  number           String            @unique
+  verificationCode String            @unique @map("verification_code")
+  studentId        String            @map("student_id") @db.Uuid
+  teacherId        String?           @map("teacher_id") @db.Uuid
+  kind             CertificateKind
+  title            String
+  details          Json?
+  status           CertificateStatus @default(PENDING_APPROVAL)
+  requestedById    String            @map("requested_by_id") @db.Uuid
+  approvedById     String?           @map("approved_by_id") @db.Uuid
+  approvedAt       DateTime?         @map("approved_at") @db.Timestamptz(3)
+  issuedAt         DateTime?         @map("issued_at") @db.Timestamptz(3)
+  revokedAt        DateTime?         @map("revoked_at") @db.Timestamptz(3)
+  revokeReason     String?           @map("revoke_reason")
+  /// Why staff rejected the request; also kept in details.rejectionReason for older clients.
+  rejectionReason  String?           @map("rejection_reason")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student StudentProfile @relation(fields: [studentId], references: [id])
+
+  @@index([studentId])
+  @@index([status, createdAt])
+  @@map("certificates")
+}
+
+enum CertificateKind {
+  QAIDA_COMPLETION
+  NAZRA_COMPLETION
+  TAJWEED_COMPLETION
+  HIFZ_JUZ
+  HIFZ_COMPLETE
+  COURSE_COMPLETION
+}
+
+enum CertificateStatus {
+  PENDING_APPROVAL
+  ISSUED
+  REJECTED
+  REVOKED
+}

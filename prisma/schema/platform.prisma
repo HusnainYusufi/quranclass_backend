@@ -1,0 +1,112 @@
+// Module: platform
+// Cross-cutting tables: settings and feature flags, audit trail, idempotency
+// and webhook de-duplication, and the transactional outbox.
+
+/// A changed setting value. Defaults and schemas live in code
+/// (src/modules/settings); a row exists only once someone changes a value.
+model SystemSetting {
+  key         String   @id
+  value       Json
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("system_settings")
+}
+
+model FeatureFlag {
+  key         String   @id
+  enabled     Boolean
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("feature_flags")
+}
+
+/// Who did what. Append-only: a trigger rejects UPDATE and DELETE (PRD §28).
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  /// Null when the system acted.
+  actorId    String?  @map("actor_id") @db.Uuid
+  /// Dotted name, for example "teacher_application.submitted".
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  metadata   Json?
+  ipAddress  String?  @map("ip_address") @db.Inet
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
+}
+
+/// Stored responses for requests sent with an Idempotency-Key header (PRD §27).
+model IdempotencyKey {
+  actorId        String   @map("actor_id") @db.Uuid
+  key            String
+  /// "POST /api/v1/bookings"
+  route          String
+  requestHash    String   @map("request_hash")
+  responseStatus Int?     @map("response_status") @db.SmallInt
+  responseBody   Json?    @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([actorId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+/// Webhook deliveries already handled, so provider retries are ignored.
+model WebhookReceipt {
+  provider   String
+  /// The provider's event ID.
+  eventId    String   @map("event_id")
+  type       String
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@id([provider, eventId])
+  @@map("webhook_receipts")
+}
+
+/// Transactional outbox (ARCHITECTURE §4.4). A use case writes its event in
+/// the same transaction as its changes; the dispatcher delivers it to every
+/// handler at least once. Handlers record themselves in `event_handlings`.
+model OutboxEvent {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  /// Dotted name, for example "payment.verified".
+  type        String
+  payload     Json
+  attempts    Int       @default(0) @db.SmallInt
+  lastError   String?   @map("last_error")
+  availableAt DateTime  @default(now()) @map("available_at") @db.Timestamptz(3)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  handlings EventHandling[]
+
+  @@index([processedAt, availableAt])
+  @@map("outbox_events")
+}
+
+/// One handler has processed one event, so retries skip it.
+model EventHandling {
+  eventId     String   @map("event_id") @db.Uuid
+  handler     String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+
+  event OutboxEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, handler])
+  @@map("event_handlings")
+}
+
+/// Sequences for human-readable numbers (invoices, tickets, certificates).
+model NumberSequence {
+  key       String   @id
+  value     Int      @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("number_sequences")
+}

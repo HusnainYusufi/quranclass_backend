@@ -1,0 +1,73 @@
+// Module: notifications
+// In-app notifications, per-channel preferences and a delivery log for email,
+// SMS, push and WhatsApp (PRD §19). Templates live in code, in English and Urdu.
+
+model Notification {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// Template key, for example "booking_request.created".
+  type      String
+  title     String
+  body      String
+  /// Portal path to open, for example "/app/bookings/<id>".
+  link      String?
+  data      Json?
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  userId    String              @map("user_id") @db.Uuid
+  channel   NotificationChannel
+  enabled   Boolean
+  updatedAt DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, channel])
+  @@map("notification_preferences")
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+  PUSH
+  WHATSAPP
+}
+
+/// One attempt to deliver one message on one channel. `dedupeKey` stops
+/// repeats, for example "reminder:<session id>:30:EMAIL".
+model DeliveryLog {
+  id            String              @id @default(uuid(7)) @db.Uuid
+  userId        String              @map("user_id") @db.Uuid
+  channel       NotificationChannel
+  templateKey   String              @map("template_key")
+  locale        PreferredLanguage
+  dedupeKey     String              @unique @map("dedupe_key")
+  status        DeliveryStatus      @default(QUEUED)
+  attempts      Int                 @default(0) @db.SmallInt
+  lastError     String?             @map("last_error")
+  payload       Json?
+  nextAttemptAt DateTime            @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  sentAt        DateTime?           @map("sent_at") @db.Timestamptz(3)
+  createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt])
+  @@index([userId, createdAt])
+  @@map("delivery_logs")
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}

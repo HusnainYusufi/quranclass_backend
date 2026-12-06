@@ -1,0 +1,60 @@
+// Module: scheduling
+// When an Ustad teaches: weekly availability, blocked dates and platform
+// holidays (PRD §8). Bookings and sessions live in booking and classes.
+
+/// A weekly window in which the Ustad accepts classes, in the Ustad's time zone.
+/// Minutes count from local midnight, so 17:30 is 1050. Windows do not cross midnight.
+model AvailabilityRule {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  teacherId   String   @map("teacher_id") @db.Uuid
+  /// ISO weekday: 1 = Monday ... 7 = Sunday.
+  weekday     Int      @db.SmallInt
+  startMinute Int      @map("start_minute") @db.SmallInt
+  endMinute   Int      @map("end_minute") @db.SmallInt
+  /// IANA time zone the window is written in (the Ustad's at the time).
+  timezone    String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([teacherId, weekday])
+  @@map("availability_rules")
+}
+
+/// Time the Ustad is not available: leave, a break or a single blocked slot.
+/// Sessions in this range are not generated and do not count toward a period.
+model AvailabilityException {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  teacherId String        @map("teacher_id") @db.Uuid
+  kind      ExceptionKind
+  startsAt  DateTime      @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime      @map("ends_at") @db.Timestamptz(3)
+  reason    String?
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([teacherId, startsAt])
+  @@map("availability_exceptions")
+}
+
+enum ExceptionKind {
+  LEAVE
+  BREAK
+  BLOCKED
+}
+
+/// A platform-wide day off, such as Eid. Dates are in Pakistan time.
+model Holiday {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  name        String
+  nameUr      String?  @map("name_ur")
+  startsOn    DateTime @map("starts_on") @db.Date
+  endsOn      DateTime @map("ends_on") @db.Date
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([startsOn])
+  @@map("holidays")
+}

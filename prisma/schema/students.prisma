@@ -1,0 +1,93 @@
+// Module: students
+// Learner profiles, parents and guardians, and the links between them (PRD §5).
+
+/// The learner side of a user. An adult learner logs in; a child is a user
+/// without a login, managed by a parent through GuardianStudent.
+model StudentProfile {
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  userId                String                @unique @map("user_id") @db.Uuid
+  learningObjective     Specialization        @map("learning_objective")
+  currentLevel          LearnerLevel          @map("current_level")
+  genderPreference      GenderPreference      @default(ANY) @map("gender_preference")
+  /// Minors need a guardian's consent before booking (PRD §5, §28).
+  guardianConsentStatus GuardianConsentStatus @default(NOT_REQUIRED) @map("guardian_consent_status")
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guardians       GuardianStudent[]
+  bookingRequests BookingRequest[]
+  bookings        Booking[]
+  sessions        ClassSession[]
+  assignments     LessonAssignment[]
+  assessments     Assessment[]
+  progress        ProgressRecord[]
+  certificates    Certificate[]
+
+  @@map("student_profiles")
+}
+
+enum LearnerLevel {
+  BEGINNER
+  ELEMENTARY
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum GenderPreference {
+  MALE
+  FEMALE
+  ANY
+}
+
+enum GuardianConsentStatus {
+  NOT_REQUIRED
+  PENDING
+  GRANTED
+}
+
+/// A parent or guardian. A guardian named by a minor during sign-up may not
+/// have an account yet; the profile is linked to a user when they register
+/// with the same email.
+model GuardianProfile {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String?  @unique @map("user_id") @db.Uuid
+  fullName  String   @map("full_name")
+  /// Stored lower-cased.
+  email     String?
+  phone     String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  students GuardianStudent[]
+
+  @@index([email])
+  @@map("guardian_profiles")
+}
+
+/// Links a guardian to a student. The primary guardian pays and receives
+/// notifications. A database constraint allows one primary guardian per student.
+model GuardianStudent {
+  guardianId String           @map("guardian_id") @db.Uuid
+  studentId  String           @map("student_id") @db.Uuid
+  relation   GuardianRelation
+  isPrimary  Boolean          @default(false) @map("is_primary")
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  guardian GuardianProfile @relation(fields: [guardianId], references: [id], onDelete: Cascade)
+  student  StudentProfile  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([guardianId, studentId])
+  @@index([studentId])
+  @@map("guardian_students")
+}
+
+enum GuardianRelation {
+  FATHER
+  MOTHER
+  SIBLING
+  GRANDPARENT
+  GUARDIAN
+  OTHER
+}

@@ -1,0 +1,17 @@
+// Prisma schema entry point.
+//
+// Models live in one file per backend module. A module owns the tables in its
+// file and is the only module that reads or writes them. See
+// docs/ARCHITECTURE.md, "Data ownership".
+//
+// The database URL is configured in prisma.config.ts, not here (Prisma 7).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}

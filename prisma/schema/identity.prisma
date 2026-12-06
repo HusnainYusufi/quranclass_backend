@@ -1,0 +1,199 @@
+// Module: identity
+// People, roles and permissions, phone verification, consent and security
+// events. Logins live in Keycloak; authorization lives here (PRD §3, §26).
+
+/// A person known to the platform. `keycloakId` links the row to a Keycloak
+/// login. A child managed by a parent has no login, so it is optional.
+model User {
+  id                String            @id @default(uuid(7)) @db.Uuid
+  keycloakId        String?           @unique @map("keycloak_id")
+  /// Stored lower-cased. Null for children without a login.
+  email             String?           @unique
+  fullName          String            @map("full_name")
+  /// E.164, for example +923001234567.
+  phone             String?
+  phoneVerifiedAt   DateTime?         @map("phone_verified_at") @db.Timestamptz(3)
+  gender            Gender?
+  dateOfBirth       DateTime?         @map("date_of_birth") @db.Date
+  /// ISO 3166-1 alpha-2, for example PK.
+  country           String?           @db.Char(2)
+  city              String?
+  preferredLanguage PreferredLanguage @default(en) @map("preferred_language")
+  /// IANA time zone used to display times to this person.
+  timezone          String            @default("Asia/Karachi")
+  /// Chosen during onboarding. Null until then.
+  accountType       AccountType?      @map("account_type")
+  onboardedAt       DateTime?         @map("onboarded_at") @db.Timestamptz(3)
+  status            UserStatus        @default(ACTIVE)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  roles                   UserRole[]
+  phoneVerifications      PhoneVerification[]
+  consents                ConsentRecord[]
+  studentProfile          StudentProfile?
+  guardianProfile         GuardianProfile?
+  teacherProfile          TeacherProfile?
+  teacherApplications     TeacherApplication[]
+  bookingRequests         BookingRequest[]
+  bookingsPaid            Booking[]
+  invoices                Invoice[]
+  payments                Payment[]
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+  tickets                 Ticket[]
+
+  @@map("users")
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum PreferredLanguage {
+  en
+  ur
+}
+
+enum AccountType {
+  STUDENT
+  PARENT
+  USTAD_APPLICANT
+  /// A child profile created by a parent. Never chosen in onboarding.
+  CHILD
+  STAFF
+}
+
+/// A role such as student, ustad or finance_manager. System roles are seeded
+/// from code; super admins may add custom staff roles.
+model Role {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// Stable machine name, for example "finance_manager".
+  key         String   @unique
+  name        String
+  description String?
+  kind        RoleKind
+  /// System roles cannot be deleted or renamed.
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@map("roles")
+}
+
+enum RoleKind {
+  CUSTOMER
+  STAFF
+}
+
+/// A permission key from the code catalogue (src/common/auth/permissions.ts).
+/// Rows are synced from code at start-up.
+model Permission {
+  key         String   @id
+  description String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId        String   @map("role_id") @db.Uuid
+  permissionKey String   @map("permission_key")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleId, permissionKey])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId      String   @map("user_id") @db.Uuid
+  roleId      String   @map("role_id") @db.Uuid
+  /// Null when the system granted it, for example during onboarding.
+  grantedById String?  @map("granted_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+/// A one-time code sent by SMS. Only a hash of the code is stored.
+model PhoneVerification {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  phone      String
+  codeHash   String    @map("code_hash")
+  attempts   Int       @default(0) @db.SmallInt
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("phone_verifications")
+}
+
+/// A recorded acceptance of a policy or agreement version (PRD §28).
+/// `subjectUserId` is who the consent is about; `grantedById` is who gave it,
+/// for example a parent consenting for a child.
+model ConsentRecord {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  subjectUserId String      @map("subject_user_id") @db.Uuid
+  grantedById   String      @map("granted_by_id") @db.Uuid
+  type          ConsentType
+  version       String
+  ipAddress     String?     @map("ip_address") @db.Inet
+  userAgent     String?     @map("user_agent")
+  revokedAt     DateTime?   @map("revoked_at") @db.Timestamptz(3)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  subject User @relation(fields: [subjectUserId], references: [id], onDelete: Cascade)
+
+  @@index([subjectUserId, type])
+  @@map("consent_records")
+}
+
+enum ConsentType {
+  TERMS
+  PRIVACY
+  /// Classes may be observed by authorized moderators (PRD §11).
+  CLASS_MONITORING
+  /// A guardian's consent for a minor (PRD §5, §28).
+  GUARDIAN
+  TEACHER_AGREEMENT
+  CODE_OF_CONDUCT
+}
+
+/// Security-relevant events, such as repeated OTP failures or a denied
+/// staff action without MFA (PRD §26, §28).
+model SecurityEvent {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  type      String
+  metadata  Json?
+  ipAddress String?  @map("ip_address") @db.Inet
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
+  @@index([type, createdAt])
+  @@map("security_events")
+}

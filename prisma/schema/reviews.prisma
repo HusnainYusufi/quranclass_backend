@@ -1,0 +1,29 @@
+// Module: reviews (P1, behind the `reviews` feature flag)
+// Ratings and reviews of Ustads by students or parents after classes (PRD §21).
+
+model Review {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  bookingId      String       @map("booking_id") @db.Uuid
+  teacherId      String       @map("teacher_id") @db.Uuid
+  authorId       String       @map("author_id") @db.Uuid
+  /// 1 to 5.
+  rating         Int          @db.SmallInt
+  comment        String?
+  status         ReviewStatus @default(PUBLISHED)
+  moderatedById  String?      @map("moderated_by_id") @db.Uuid
+  moderationNote String?      @map("moderation_note")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking Booking        @relation(fields: [bookingId], references: [id])
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id])
+
+  @@unique([bookingId, authorId])
+  @@index([teacherId, status, createdAt])
+  @@map("reviews")
+}
+
+enum ReviewStatus {
+  PUBLISHED
+  HIDDEN
+}

@@ -1,0 +1,40 @@
+// Module: catalog
+// What can be booked: package templates offered on top of an Ustad's
+// approved rates (PRD §8). Prices are computed from the Ustad's rates and the
+// package shape, then snapshotted on the request.
+
+model Package {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  /// Stable machine name, for example "monthly-5x30".
+  key             String      @unique
+  name            String
+  nameUr          String?     @map("name_ur")
+  description     String?
+  descriptionUr   String?     @map("description_ur")
+  type            BookingType
+  /// Classes per week; 0 for single sessions.
+  sessionsPerWeek Int         @map("sessions_per_week") @db.SmallInt
+  durationMinutes Int         @map("duration_minutes") @db.SmallInt
+  /// Sessions bought at once for HOURLY and REVISION packages.
+  sessionCount    Int         @default(1) @map("session_count") @db.SmallInt
+  /// Fixed price for CUSTOM packages, minor units. Others derive from rates.
+  fixedPriceMinor Int?        @map("fixed_price_minor")
+  active          Boolean     @default(true)
+  sortOrder       Int         @default(0) @map("sort_order") @db.SmallInt
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  bookingRequests BookingRequest[]
+  bookings        Booking[]
+
+  @@map("packages")
+}
+
+/// PRD §8 booking types.
+enum BookingType {
+  HOURLY
+  MONTHLY
+  TRIAL
+  CUSTOM
+  REVISION
+}
