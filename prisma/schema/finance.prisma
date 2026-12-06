@@ -1,0 +1,349 @@
+// Module: finance
+// Invoices, manual payment verification, a double-entry append-only ledger,
+// commission, Ustad earnings and payouts, coupons and refunds (PRD §9, §20).
+// Money is integer minor units. Ledger rows are never updated or deleted.
+
+/// Where payers send money (bank account, JazzCash, Easypaisa), shown as instructions.
+model PaymentAccount {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  method         PaymentMethod
+  title          String
+  accountName    String        @map("account_name")
+  accountNumber  String        @map("account_number")
+  iban           String?
+  bankName       String?       @map("bank_name")
+  instructions   String?
+  instructionsUr String?       @map("instructions_ur")
+  active         Boolean       @default(true)
+  sortOrder      Int           @default(0) @map("sort_order") @db.SmallInt
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("payment_accounts")
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  JAZZCASH
+  EASYPAISA
+  RAAST
+  OTHER
+}
+
+model Invoice {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  /// Human-readable, for example INV-2026-000042.
+  number        String        @unique
+  payerId       String        @map("payer_id") @db.Uuid
+  bookingId     String?       @map("booking_id") @db.Uuid
+  periodId      String?       @unique @map("period_id") @db.Uuid
+  teacherId     String?       @map("teacher_id") @db.Uuid
+  description   String
+  subtotalMinor Int           @map("subtotal_minor")
+  discountMinor Int           @default(0) @map("discount_minor")
+  totalMinor    Int           @map("total_minor")
+  refundedMinor Int           @default(0) @map("refunded_minor")
+  currency      String        @default("PKR") @db.Char(3)
+  couponId      String?       @map("coupon_id") @db.Uuid
+  status        InvoiceStatus @default(UNPAID)
+  dueAt         DateTime      @map("due_at") @db.Timestamptz(3)
+  paidAt        DateTime?     @map("paid_at") @db.Timestamptz(3)
+  voidedAt      DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidReason    String?       @map("void_reason")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payer      User              @relation(fields: [payerId], references: [id])
+  booking    Booking?          @relation(fields: [bookingId], references: [id])
+  period     BookingPeriod?    @relation(fields: [periodId], references: [id])
+  coupon     Coupon?           @relation(fields: [couponId], references: [id])
+  payments   Payment[]
+  refunds    Refund[]
+  redemption CouponRedemption?
+
+  @@index([payerId, createdAt])
+  @@index([status, dueAt])
+  @@index([bookingId])
+  @@map("invoices")
+}
+
+/// PRD §9 payment statuses, kept on the invoice.
+enum InvoiceStatus {
+  UNPAID
+  PENDING_VERIFICATION
+  PAID
+  OVERDUE
+  PARTIALLY_REFUNDED
+  REFUNDED
+  DISPUTED
+  VOID
+}
+
+/// A payment the payer reports with proof. Finance verifies the funds arrived.
+model Payment {
+  id                  String        @id @default(uuid(7)) @db.Uuid
+  invoiceId           String        @map("invoice_id") @db.Uuid
+  payerId             String        @map("payer_id") @db.Uuid
+  method              PaymentMethod
+  /// Bank or wallet transaction ID as entered. Unique per method among
+  /// payments that were not rejected.
+  transactionRef      String        @map("transaction_ref")
+  amountMinor         Int           @map("amount_minor")
+  currency            String        @default("PKR") @db.Char(3)
+  paidAt              DateTime      @map("paid_at") @db.Timestamptz(3)
+  proofFileId         String        @unique @map("proof_file_id") @db.Uuid
+  /// Earlier payments with the same proof file hash: a warning for finance.
+  duplicateProofOf    String[]      @map("duplicate_proof_of") @db.Uuid
+  payerNote           String?       @map("payer_note")
+  status              PaymentStatus @default(PENDING_VERIFICATION)
+  receivedAmountMinor Int?          @map("received_amount_minor")
+  /// Bank statement or wallet reference finance checked.
+  statementRef        String?       @map("statement_ref")
+  rejectionReason     String?       @map("rejection_reason")
+  verifiedById        String?       @map("verified_by_id") @db.Uuid
+  verifiedAt          DateTime?     @map("verified_at") @db.Timestamptz(3)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  invoice   Invoice    @relation(fields: [invoiceId], references: [id])
+  payer     User       @relation(fields: [payerId], references: [id])
+  proofFile FileObject @relation(fields: [proofFileId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([invoiceId])
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  PENDING_VERIFICATION
+  APPROVED
+  REJECTED
+}
+
+/// A balanced set of ledger entries for one business event.
+model LedgerJournal {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  kind          JournalKind
+  /// What caused it, for example payment / <payment id>. Unique per kind, so
+  /// a retried event never posts twice.
+  referenceType String      @map("reference_type")
+  referenceId   String      @map("reference_id") @db.Uuid
+  memo          String?
+  createdById   String?     @map("created_by_id") @db.Uuid
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  entries LedgerEntry[]
+
+  @@unique([kind, referenceType, referenceId])
+  @@index([createdAt])
+  @@map("ledger_journals")
+}
+
+enum JournalKind {
+  PAYMENT_RECEIVED
+  SESSION_EARNED
+  REFUND_PAID
+  PAYOUT_PAID
+  EARNING_REVERSED
+  ADJUSTMENT
+}
+
+/// Debit is positive, credit is negative. Each journal sums to zero; a
+/// deferred constraint trigger checks this at commit.
+model LedgerEntry {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  journalId   String        @map("journal_id") @db.Uuid
+  account     LedgerAccount
+  /// Set for teacher_payable entries.
+  teacherId   String?       @map("teacher_id") @db.Uuid
+  amountMinor Int           @map("amount_minor")
+  currency    String        @default("PKR") @db.Char(3)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  journal LedgerJournal @relation(fields: [journalId], references: [id])
+
+  @@index([account, createdAt])
+  @@index([teacherId, createdAt])
+  @@index([journalId])
+  @@map("ledger_entries")
+}
+
+enum LedgerAccount {
+  PLATFORM_CASH
+  DEFERRED_REVENUE
+  TEACHER_PAYABLE
+  PLATFORM_REVENUE
+  REFUNDS_PAYABLE
+}
+
+/// Commission overrides. The most specific active rule wins: teacher + package,
+/// teacher, rank, package, then the global setting (ARCHITECTURE §5.6).
+model CommissionRule {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  scope       CommissionScope
+  teacherId   String?         @map("teacher_id") @db.Uuid
+  packageId   String?         @map("package_id") @db.Uuid
+  rank        TeacherRank?
+  basisPoints Int             @map("basis_points")
+  active      Boolean         @default(true)
+  note        String?
+  createdById String          @map("created_by_id") @db.Uuid
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([scope, active])
+  @@map("commission_rules")
+}
+
+enum CommissionScope {
+  TEACHER_PACKAGE
+  TEACHER
+  RANK
+  PACKAGE
+}
+
+/// The Ustad's share of one eligible session.
+model TeacherEarning {
+  id                    String        @id @default(uuid(7)) @db.Uuid
+  teacherId             String        @map("teacher_id") @db.Uuid
+  sessionId             String        @unique @map("session_id") @db.Uuid
+  bookingId             String        @map("booking_id") @db.Uuid
+  grossMinor            Int           @map("gross_minor")
+  commissionBasisPoints Int           @map("commission_basis_points")
+  commissionMinor       Int           @map("commission_minor")
+  netMinor              Int           @map("net_minor")
+  currency              String        @default("PKR") @db.Char(3)
+  status                EarningStatus @default(PENDING)
+  availableAt           DateTime      @map("available_at") @db.Timestamptz(3)
+  payoutId              String?       @map("payout_id") @db.Uuid
+  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id])
+  session ClassSession   @relation(fields: [sessionId], references: [id])
+  payout  Payout?        @relation(fields: [payoutId], references: [id])
+
+  @@index([teacherId, status])
+  @@index([status, availableAt])
+  @@map("teacher_earnings")
+}
+
+enum EarningStatus {
+  PENDING
+  AVAILABLE
+  IN_PAYOUT
+  PAID
+  ON_HOLD
+  REVERSED
+}
+
+/// A withdrawal: REQUESTED → APPROVED → PAID, or REJECTED / CANCELLED.
+model Payout {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  teacherId       String       @map("teacher_id") @db.Uuid
+  payoutAccountId String       @map("payout_account_id") @db.Uuid
+  amountMinor     Int          @map("amount_minor")
+  currency        String       @default("PKR") @db.Char(3)
+  status          PayoutStatus @default(REQUESTED)
+  decidedById     String?      @map("decided_by_id") @db.Uuid
+  decidedAt       DateTime?    @map("decided_at") @db.Timestamptz(3)
+  rejectionReason String?      @map("rejection_reason")
+  paidById        String?      @map("paid_by_id") @db.Uuid
+  paidAt          DateTime?    @map("paid_at") @db.Timestamptz(3)
+  reference       String?
+  proofFileId     String?      @map("proof_file_id") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher       TeacherProfile   @relation(fields: [teacherId], references: [id])
+  payoutAccount PayoutAccount    @relation(fields: [payoutAccountId], references: [id])
+  earnings      TeacherEarning[]
+
+  @@index([teacherId, createdAt])
+  @@index([status, createdAt])
+  @@map("payouts")
+}
+
+enum PayoutStatus {
+  REQUESTED
+  APPROVED
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+model Coupon {
+  id                 String        @id @default(uuid(7)) @db.Uuid
+  /// Stored upper-cased.
+  code               String        @unique
+  description        String?
+  kind               CouponKind
+  /// For PERCENT: 1000 = 10%.
+  percentBasisPoints Int?          @map("percent_basis_points")
+  amountMinor        Int?          @map("amount_minor")
+  currency           String        @default("PKR") @db.Char(3)
+  bookingTypes       BookingType[] @map("booking_types")
+  maxRedemptions     Int?          @map("max_redemptions")
+  perUserLimit       Int           @default(1) @map("per_user_limit") @db.SmallInt
+  redeemedCount      Int           @default(0) @map("redeemed_count")
+  validFrom          DateTime?     @map("valid_from") @db.Timestamptz(3)
+  validUntil         DateTime?     @map("valid_until") @db.Timestamptz(3)
+  active             Boolean       @default(true)
+  createdById        String        @map("created_by_id") @db.Uuid
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  invoices    Invoice[]
+  redemptions CouponRedemption[]
+
+  @@map("coupons")
+}
+
+enum CouponKind {
+  PERCENT
+  FIXED
+}
+
+model CouponRedemption {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  couponId      String   @map("coupon_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  invoiceId     String   @unique @map("invoice_id") @db.Uuid
+  discountMinor Int      @map("discount_minor")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  coupon  Coupon  @relation(fields: [couponId], references: [id])
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([couponId, userId])
+  @@map("coupon_redemptions")
+}
+
+/// Money returned to a payer, from an approved cancellation or a finance decision.
+model Refund {
+  id                    String         @id @default(uuid(7)) @db.Uuid
+  invoiceId             String         @map("invoice_id") @db.Uuid
+  cancellationRequestId String?        @unique @map("cancellation_request_id") @db.Uuid
+  amountMinor           Int            @map("amount_minor")
+  currency              String         @default("PKR") @db.Char(3)
+  reason                String
+  status                RefundStatus   @default(PENDING)
+  method                PaymentMethod?
+  reference             String?
+  paidById              String?        @map("paid_by_id") @db.Uuid
+  paidAt                DateTime?      @map("paid_at") @db.Timestamptz(3)
+  createdById           String         @map("created_by_id") @db.Uuid
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([status, createdAt])
+  @@map("refunds")
+}
+
+enum RefundStatus {
+  PENDING
+  PAID
+  CANCELLED
+}

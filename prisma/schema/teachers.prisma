@@ -1,0 +1,413 @@
+// Module: teachers
+// Ustad profiles, applications, verification, interviews, ranks and rates
+// (PRD §6, §7, §17).
+
+/// Learning programs (PRD §6, §13). Also used for a learner's objective.
+enum Specialization {
+  QAIDA
+  NAZRA
+  TAJWEED
+  HIFZ
+  REVISION
+}
+
+enum AgeGroup {
+  CHILDREN
+  TEENS
+  ADULTS
+}
+
+enum TeacherRank {
+  NOT_QUALIFIED
+  CERTIFIED
+  ADVANCED
+  EXPERT
+}
+
+/// An Ustad. The row exists from the first application. Only ACTIVE profiles
+/// are listed in the marketplace and can receive bookings (AC-05).
+model TeacherProfile {
+  id                  String              @id @default(uuid(7)) @db.Uuid
+  userId              String              @unique @map("user_id") @db.Uuid
+  status              TeacherStatus       @default(APPLICANT)
+  /// Public teaching name, for example "Ustad Ahmad Raza".
+  displayName         String              @map("display_name")
+  gender              Gender
+  headline            String?
+  bio                 String?
+  yearsExperience     Int                 @default(0) @map("years_experience") @db.SmallInt
+  /// ISO 639 codes, for example ["ur", "en", "ar"].
+  languages           String[]
+  specializations     Specialization[]
+  /// Verified credentials shown as badges, set at approval.
+  credentials         QualificationType[]
+  ageGroups           AgeGroup[]          @map("age_groups")
+  /// IANA time zone the Ustad's availability is written in.
+  timezone            String              @default("Asia/Karachi")
+  photoFileId         String?             @map("photo_file_id") @db.Uuid
+  introVideoFileId    String?             @map("intro_video_file_id") @db.Uuid
+  /// Current internal rank (PRD §6). Never NOT_QUALIFIED on an approved profile.
+  rank                TeacherRank?
+  /// Approved rates, integer minor units.
+  hourlyRateMinor     Int?                @map("hourly_rate_minor")
+  monthlyRateMinor    Int?                @map("monthly_rate_minor")
+  currency            String              @default("PKR") @db.Char(3)
+  offersTrial         Boolean             @default(true) @map("offers_trial")
+  /// Pausing stops new requests without touching confirmed classes (PRD §7).
+  acceptingBookings   Boolean             @default(true) @map("accepting_bookings")
+  /// Read models maintained by events from reviews, classes and bookings.
+  ratingSum           Int                 @default(0) @map("rating_sum")
+  ratingCount         Int                 @default(0) @map("rating_count")
+  completedClasses    Int                 @default(0) @map("completed_classes")
+  activeStudents      Int                 @default(0) @map("active_students")
+  statusReason        String?             @map("status_reason")
+  approvedAt          DateTime?           @map("approved_at") @db.Timestamptz(3)
+  approvedById        String?             @map("approved_by_id") @db.Uuid
+  agreementAcceptedAt DateTime?           @map("agreement_accepted_at") @db.Timestamptz(3)
+  publishedAt         DateTime?           @map("published_at") @db.Timestamptz(3)
+  createdAt           DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user                   User                    @relation(fields: [userId], references: [id])
+  applications           TeacherApplication[]
+  qualifications         Qualification[]
+  documents              TeacherDocument[]
+  rankHistory            TeacherRankRecord[]
+  rateProposals          RateProposal[]
+  payoutAccounts         PayoutAccount[]
+  availabilityRules      AvailabilityRule[]
+  availabilityExceptions AvailabilityException[]
+  bookingRequests        BookingRequest[]
+  bookings               Booking[]
+  sessions               ClassSession[]
+  earnings               TeacherEarning[]
+  payouts                Payout[]
+  reviews                Review[]
+
+  @@index([status, gender])
+  @@map("teacher_profiles")
+}
+
+enum TeacherStatus {
+  /// Has an application that is not approved yet.
+  APPLICANT
+  /// Approved; must accept the teacher agreement before publication.
+  PENDING_AGREEMENT
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+/// One application. A rejected applicant may apply again after the
+/// reapplication period, which creates a new row.
+model TeacherApplication {
+  id                      String            @id @default(uuid(7)) @db.Uuid
+  teacherId               String            @map("teacher_id") @db.Uuid
+  userId                  String            @map("user_id") @db.Uuid
+  status                  ApplicationStatus @default(DRAFT)
+  displayName             String            @map("display_name")
+  gender                  Gender
+  dateOfBirth             DateTime?         @map("date_of_birth") @db.Date
+  phone                   String?
+  city                    String?
+  country                 String?           @db.Char(2)
+  /// AES-256-GCM ciphertext of the CNIC number (PRD §28). Never returned in lists.
+  cnicCiphertext          String?           @map("cnic_ciphertext")
+  /// Last four digits, for display to reviewers.
+  cnicLast4               String?           @map("cnic_last4") @db.Char(4)
+  /// HMAC blind index to detect one CNIC on two applications.
+  cnicIndex               String?           @map("cnic_index")
+  institute               String?
+  yearsExperience         Int               @default(0) @map("years_experience") @db.SmallInt
+  experienceSummary       String?           @map("experience_summary")
+  specializations         Specialization[]
+  languages               String[]
+  ageGroups               AgeGroup[]        @map("age_groups")
+  timezone                String            @default("Asia/Karachi")
+  availabilityNote        String?           @map("availability_note")
+  expectedHourlyFeeMinor  Int?              @map("expected_hourly_fee_minor")
+  expectedMonthlyFeeMinor Int?              @map("expected_monthly_fee_minor")
+  currency                String            @default("PKR") @db.Char(3)
+  headline                String?
+  bio                     String?
+  /// [{ name, relation, phone, email }]
+  references              Json              @default("[]")
+  agreementVersion        String?           @map("agreement_version")
+  submittedAt             DateTime?         @map("submitted_at") @db.Timestamptz(3)
+  reviewerId              String?           @map("reviewer_id") @db.Uuid
+  reviewStartedAt         DateTime?         @map("review_started_at") @db.Timestamptz(3)
+  /// What the reviewer asked for when moving to DOCUMENTS_REQUIRED.
+  documentsRequestNote    String?           @map("documents_request_note")
+  decisionReason          String?           @map("decision_reason")
+  decidedById             String?           @map("decided_by_id") @db.Uuid
+  decidedAt               DateTime?         @map("decided_at") @db.Timestamptz(3)
+  createdAt               DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher            TeacherProfile      @relation(fields: [teacherId], references: [id])
+  user               User                @relation(fields: [userId], references: [id])
+  verificationChecks VerificationCheck[]
+  interviews         Interview[]
+
+  @@index([status, submittedAt])
+  @@index([teacherId])
+  @@index([cnicIndex])
+  @@map("teacher_applications")
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  DOCUMENTS_REQUIRED
+  INTERVIEW_SCHEDULED
+  INTERVIEW_COMPLETED
+  APPROVED
+  REJECTED
+}
+
+enum QualificationType {
+  HAFIZ
+  QARI
+  ALIM
+  TAJWEED
+  IJAZAH
+  DEGREE
+  OTHER
+}
+
+model Qualification {
+  id           String            @id @default(uuid(7)) @db.Uuid
+  teacherId    String            @map("teacher_id") @db.Uuid
+  type         QualificationType
+  title        String
+  institution  String?
+  year         Int?              @db.SmallInt
+  /// Certificate file, if one was uploaded.
+  documentId   String?           @unique @map("document_id") @db.Uuid
+  verifiedAt   DateTime?         @map("verified_at") @db.Timestamptz(3)
+  verifiedById String?           @map("verified_by_id") @db.Uuid
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher  TeacherProfile   @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  document TeacherDocument? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@index([teacherId])
+  @@map("qualifications")
+}
+
+/// An uploaded identity, qualification or media file. Never public (PRD §6).
+model TeacherDocument {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  teacherId    String         @map("teacher_id") @db.Uuid
+  type         DocumentType
+  fileId       String         @unique @map("file_id") @db.Uuid
+  status       DocumentStatus @default(PENDING)
+  reviewNote   String?        @map("review_note")
+  reviewedById String?        @map("reviewed_by_id") @db.Uuid
+  reviewedAt   DateTime?      @map("reviewed_at") @db.Timestamptz(3)
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  teacher       TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  file          FileObject     @relation(fields: [fileId], references: [id])
+  qualification Qualification?
+
+  @@index([teacherId, type])
+  @@map("teacher_documents")
+}
+
+enum DocumentType {
+  PHOTO
+  CNIC_FRONT
+  CNIC_BACK
+  CERTIFICATE
+  INTRO_VIDEO
+  OTHER
+}
+
+enum DocumentStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model VerificationCheck {
+  id            String             @id @default(uuid(7)) @db.Uuid
+  applicationId String             @map("application_id") @db.Uuid
+  type          VerificationType
+  result        VerificationResult @default(PENDING)
+  notes         String?
+  checkedById   String?            @map("checked_by_id") @db.Uuid
+  checkedAt     DateTime?          @map("checked_at") @db.Timestamptz(3)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  application TeacherApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, type])
+  @@map("verification_checks")
+}
+
+enum VerificationType {
+  IDENTITY
+  DOCUMENTS
+  QUALIFICATIONS
+  REFERENCES
+  SAFEGUARDING
+}
+
+enum VerificationResult {
+  PENDING
+  PASSED
+  FAILED
+}
+
+model Interview {
+  id               String          @id @default(uuid(7)) @db.Uuid
+  applicationId    String          @map("application_id") @db.Uuid
+  interviewerId    String          @map("interviewer_id") @db.Uuid
+  scheduledAt      DateTime        @map("scheduled_at") @db.Timestamptz(3)
+  durationMinutes  Int             @default(45) @map("duration_minutes") @db.SmallInt
+  mode             InterviewMode
+  meetingUrl       String?         @map("meeting_url")
+  status           InterviewStatus @default(SCHEDULED)
+  cancelReason     String?         @map("cancel_reason")
+  invitationSentAt DateTime?       @map("invitation_sent_at") @db.Timestamptz(3)
+  createdById      String          @map("created_by_id") @db.Uuid
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  application TeacherApplication   @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  assessment  InterviewAssessment?
+
+  @@index([applicationId])
+  @@index([interviewerId, scheduledAt])
+  @@map("interviews")
+}
+
+enum InterviewMode {
+  IN_PLATFORM
+  EXTERNAL_LINK
+  IN_PERSON
+}
+
+enum InterviewStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+/// Interview scores (0–100 per criterion) and the weights in force when they
+/// were submitted (PRD §6).
+model InterviewAssessment {
+  id                  String         @id @default(uuid(7)) @db.Uuid
+  interviewId         String         @unique @map("interview_id") @db.Uuid
+  recitation          Int            @db.SmallInt
+  tajweed             Int            @db.SmallInt
+  teaching            Int            @db.SmallInt
+  communication       Int            @db.SmallInt
+  experience          Int            @db.SmallInt
+  professionalism     Int            @db.SmallInt
+  technical           Int            @db.SmallInt
+  /// Snapshot of weights and rank thresholds used.
+  scoring             Json
+  /// Weighted score × 100, for example 7725 for 77.25.
+  scoreHundredths     Int            @map("score_hundredths")
+  rank                TeacherRank
+  safeguardingPassed  Boolean        @map("safeguarding_passed")
+  criticalFailure     Boolean        @default(false) @map("critical_failure")
+  criticalFailureNote String?        @map("critical_failure_note")
+  recommendation      Recommendation
+  notes               String?
+  assessedById        String         @map("assessed_by_id") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  interview Interview @relation(fields: [interviewId], references: [id], onDelete: Cascade)
+
+  @@map("interview_assessments")
+}
+
+enum Recommendation {
+  APPROVE
+  REJECT
+  REASSESS
+}
+
+/// Rank history (PRD "TeacherRanks"): from interviews, quality reviews or overrides.
+model TeacherRankRecord {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  teacherId       String      @map("teacher_id") @db.Uuid
+  rank            TeacherRank
+  scoreHundredths Int?        @map("score_hundredths")
+  source          RankSource
+  reason          String?
+  assignedById    String      @map("assigned_by_id") @db.Uuid
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([teacherId, createdAt])
+  @@map("teacher_ranks")
+}
+
+enum RankSource {
+  INTERVIEW
+  QUALITY_REVIEW
+  ADMIN_OVERRIDE
+}
+
+/// Teacher proposes, admin approves (PRD §17, §40).
+model RateProposal {
+  id               String         @id @default(uuid(7)) @db.Uuid
+  teacherId        String         @map("teacher_id") @db.Uuid
+  hourlyRateMinor  Int?           @map("hourly_rate_minor")
+  monthlyRateMinor Int?           @map("monthly_rate_minor")
+  currency         String         @default("PKR") @db.Char(3)
+  note             String?
+  status           ProposalStatus @default(PENDING)
+  decisionNote     String?        @map("decision_note")
+  decidedById      String?        @map("decided_by_id") @db.Uuid
+  decidedAt        DateTime?      @map("decided_at") @db.Timestamptz(3)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([teacherId, createdAt])
+  @@map("rate_proposals")
+}
+
+enum ProposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+/// Where an Ustad's earnings are paid. Account numbers are encrypted.
+model PayoutAccount {
+  id                      String       @id @default(uuid(7)) @db.Uuid
+  teacherId               String       @map("teacher_id") @db.Uuid
+  method                  PayoutMethod
+  accountTitle            String       @map("account_title")
+  accountNumberCiphertext String       @map("account_number_ciphertext")
+  accountLast4            String       @map("account_last4") @db.VarChar(4)
+  bankName                String?      @map("bank_name")
+  isDefault               Boolean      @default(false) @map("is_default")
+  verifiedAt              DateTime?    @map("verified_at") @db.Timestamptz(3)
+  createdAt               DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  payouts Payout[]
+
+  @@index([teacherId])
+  @@map("payout_accounts")
+}
+
+enum PayoutMethod {
+  BANK_TRANSFER
+  JAZZCASH
+  EASYPAISA
+}

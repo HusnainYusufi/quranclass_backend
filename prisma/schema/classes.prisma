@@ -1,0 +1,196 @@
+// Module: classes
+// Class sessions, the live room, connection events, attendance, reschedules,
+// moderation and call quality (PRD §10, §11, §12). PostgreSQL exclusion
+// constraints stop double booking of an Ustad or a student (AC-10).
+
+model ClassSession {
+  id                 String                  @id @default(uuid(7)) @db.Uuid
+  bookingId          String                  @map("booking_id") @db.Uuid
+  periodId           String?                 @map("period_id") @db.Uuid
+  teacherId          String                  @map("teacher_id") @db.Uuid
+  studentId          String                  @map("student_id") @db.Uuid
+  kind               SessionKind             @default(REGULAR)
+  status             SessionStatus           @default(TENTATIVE)
+  startsAt           DateTime                @map("starts_at") @db.Timestamptz(3)
+  endsAt             DateTime                @map("ends_at") @db.Timestamptz(3)
+  durationMinutes    Int                     @map("duration_minutes") @db.SmallInt
+  /// A replacement or rescheduled session points at the one it replaces.
+  replacesSessionId  String?                 @unique @map("replaces_session_id") @db.Uuid
+  /// Tentative sessions are released at this time if unpaid.
+  holdExpiresAt      DateTime?               @map("hold_expires_at") @db.Timestamptz(3)
+  /// Attendance results, written when the session is finalized (PRD §12).
+  teacherJoinedAt    DateTime?               @map("teacher_joined_at") @db.Timestamptz(3)
+  studentJoinedAt    DateTime?               @map("student_joined_at") @db.Timestamptz(3)
+  teacherLateSeconds Int?                    @map("teacher_late_seconds")
+  studentLateSeconds Int?                    @map("student_late_seconds")
+  overlapSeconds     Int?                    @map("overlap_seconds")
+  interruptions      Int                     @default(0) @db.SmallInt
+  startedAt          DateTime?               @map("started_at") @db.Timestamptz(3)
+  endedAt            DateTime?               @map("ended_at") @db.Timestamptz(3)
+  endReason          String?                 @map("end_reason")
+  finalizedAt        DateTime?               @map("finalized_at") @db.Timestamptz(3)
+  cancelledAt        DateTime?               @map("cancelled_at") @db.Timestamptz(3)
+  cancelledById      String?                 @map("cancelled_by_id") @db.Uuid
+  cancelReason       String?                 @map("cancel_reason")
+  /// Read model kept by the assessment.status_changed event (learning owns
+  /// assessments); only ever moves forward.
+  assessmentStatus   SessionAssessmentStatus @default(NONE) @map("assessment_status")
+  createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking          Booking             @relation(fields: [bookingId], references: [id])
+  period           BookingPeriod?      @relation(fields: [periodId], references: [id])
+  teacher          TeacherProfile      @relation(fields: [teacherId], references: [id])
+  student          StudentProfile      @relation(fields: [studentId], references: [id])
+  replaces         ClassSession?       @relation("SessionReplacement", fields: [replacesSessionId], references: [id])
+  replacedBy       ClassSession?       @relation("SessionReplacement")
+  connectionEvents ConnectionEvent[]
+  monitoringLogs   MonitoringLog[]
+  reschedules      RescheduleRequest[]
+  qualitySamples   QualitySample[]
+  assignment       LessonAssignment?
+  assessment       Assessment?
+  earning          TeacherEarning?
+
+  @@index([teacherId, startsAt])
+  @@index([studentId, startsAt])
+  @@index([bookingId, startsAt])
+  @@index([status, startsAt])
+  @@map("class_sessions")
+}
+
+/// Where the Ustad's assessment of a class stands, as seen by classes.
+enum SessionAssessmentStatus {
+  NONE
+  DRAFT
+  SUBMITTED
+  /// Submitted and an academic supervisor has left notes.
+  REVIEWED
+}
+
+enum SessionKind {
+  REGULAR
+  TRIAL
+  REPLACEMENT
+  REVISION
+}
+
+/// PRD §12 session statuses.
+enum SessionStatus {
+  TENTATIVE
+  SCHEDULED
+  WAITING_FOR_USTAD
+  WAITING_FOR_STUDENT
+  IN_PROGRESS
+  COMPLETED
+  STUDENT_NO_SHOW
+  USTAD_NO_SHOW
+  BOTH_ABSENT
+  INTERRUPTED
+  RESCHEDULED
+  CANCELLED
+  UNDER_REVIEW
+}
+
+/// One join or leave of a participant, from the media server or the client.
+model ConnectionEvent {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  sessionId       String          @map("session_id") @db.Uuid
+  userId          String          @map("user_id") @db.Uuid
+  role            ParticipantRole
+  type            ConnectionType
+  occurredAt      DateTime        @map("occurred_at") @db.Timestamptz(3)
+  /// The media server's event ID, to drop repeats.
+  providerEventId String?         @unique @map("provider_event_id")
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, occurredAt])
+  @@map("connection_events")
+}
+
+enum ParticipantRole {
+  USTAD
+  STUDENT
+  GUARDIAN
+  OBSERVER
+}
+
+enum ConnectionType {
+  JOINED
+  LEFT
+}
+
+/// A moderator's listen-only visit, with the required reason (PRD §11).
+model MonitoringLog {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  sessionId          String    @map("session_id") @db.Uuid
+  moderatorId        String    @map("moderator_id") @db.Uuid
+  reason             String
+  notes              String?
+  startedAt          DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  endedAt            DateTime? @map("ended_at") @db.Timestamptz(3)
+  /// Set when the moderator ended the class in an emergency.
+  terminated         Boolean   @default(false)
+  /// First safeguarding escalation from this observation, and the ticket it opened.
+  escalatedAt        DateTime? @map("escalated_at") @db.Timestamptz(3)
+  escalationTicketId String?   @map("escalation_ticket_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId])
+  @@index([moderatorId, startedAt])
+  @@map("monitoring_logs")
+}
+
+/// One party asks to move a session; the other accepts (PRD §8).
+model RescheduleRequest {
+  id               String           @id @default(uuid(7)) @db.Uuid
+  sessionId        String           @map("session_id") @db.Uuid
+  requestedById    String           @map("requested_by_id") @db.Uuid
+  proposedStartsAt DateTime         @map("proposed_starts_at") @db.Timestamptz(3)
+  reason           String?
+  status           RescheduleStatus @default(PENDING)
+  respondedById    String?          @map("responded_by_id") @db.Uuid
+  respondedAt      DateTime?        @map("responded_at") @db.Timestamptz(3)
+  newSessionId     String?          @map("new_session_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, status])
+  @@map("reschedule_requests")
+}
+
+enum RescheduleStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
+  EXPIRED
+}
+
+/// Call quality reported by the client every 10 s during class (ARCHITECTURE §5.7).
+model QualitySample {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  sessionId        String   @map("session_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  sampledAt        DateTime @map("sampled_at") @db.Timestamptz(3)
+  rttMs            Int?     @map("rtt_ms")
+  jitterMs         Int?     @map("jitter_ms")
+  /// Packet loss in basis points: 250 = 2.5%.
+  packetLossBp     Int?     @map("packet_loss_bp")
+  audioBitrateKbps Int?     @map("audio_bitrate_kbps")
+  videoBitrateKbps Int?     @map("video_bitrate_kbps")
+  /// excellent, good, poor, lost
+  quality          String?
+  audioOnly        Boolean  @default(false) @map("audio_only")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, sampledAt])
+  @@map("quality_samples")
+}

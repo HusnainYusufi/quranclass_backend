@@ -1,0 +1,102 @@
+# Local development infrastructure. The API itself runs on the host with
+# `pnpm start:dev`. Credentials here are for local development only.
+name: quranclass
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: quranclass
+      POSTGRES_PASSWORD: quranclass
+      POSTGRES_DB: quranclass
+    ports:
+      - '5434:5432'
+    volumes:
+      # PostgreSQL 18 images keep data under /var/lib/postgresql/<major>.
+      - postgres-data:/var/lib/postgresql
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U quranclass -d quranclass']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '6380:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8
+    command: ['start-dev', '--import-realm']
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: quranclass
+      KC_DB_PASSWORD: quranclass
+      # Tokens are issued for http://localhost:8180 so the portal, the API and
+      # the browser all see the same issuer.
+      KC_HOSTNAME: http://localhost:8180
+      KC_HEALTH_ENABLED: 'true'
+    ports:
+      - '8180:8080'
+    volumes:
+      - ./docker/keycloak/import:/opt/keycloak/data/import:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mailpit:
+    # Catches every email Keycloak sends (set password, verify email).
+    # Inbox: http://localhost:8026
+    image: axllent/mailpit:latest
+    ports:
+      - '1026:1025'
+      - '8026:8025'
+
+  livekit:
+    # Media server for the live classroom (PRD §10). Webhooks go to the API
+    # on the host. Dev keys only.
+    image: livekit/livekit-server:latest
+    command: ['--config', '/etc/livekit.yaml', '--node-ip', '127.0.0.1']
+    ports:
+      - '7880:7880'
+      - '7881:7881'
+      - '50000-50100:50000-50100/udp'
+    volumes:
+      - ./docker/livekit/livekit.yaml:/etc/livekit.yaml:ro
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
+  object-storage:
+    # S3-compatible storage for documents and payment proofs (Contabo Object
+    # Storage in production). The API creates the bucket on start in
+    # development. Console: http://localhost:9011
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: quranclass
+      RUSTFS_SECRET_KEY: quranclass-dev-secret
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ':9000'
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_CORS_ALLOWED_ORIGINS: http://localhost:3300
+    ports:
+      - '9010:9000'
+      - '9011:9001'
+    volumes:
+      - object-storage-data:/data
+
+volumes:
+  postgres-data:
+  redis-data:
+  object-storage-data:

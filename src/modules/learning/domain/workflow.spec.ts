@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { InvalidInputError, InvalidStateError } from '../../../common/errors/domain-error.js';
+import { missingForSubmission } from './assessment-policy.js';
+import { assertApprovable, planCertificateTransition } from './certificate-policy.js';
+import { assertEditable, planCurriculumTransition } from './curriculum-status.js';
+
+describe('curriculum workflow (PRD §13)', () => {
+  it('publishes only through review', () => {
+    expect(planCurriculumTransition('DRAFT', 'submit')).toBe('IN_REVIEW');
+    expect(planCurriculumTransition('IN_REVIEW', 'approve')).toBe('PUBLISHED');
+    expect(() => planCurriculumTransition('DRAFT', 'approve')).toThrow(InvalidStateError);
+    expect(planCurriculumTransition('IN_REVIEW', 'requestChanges')).toBe('DRAFT');
+    expect(planCurriculumTransition('PUBLISHED', 'archive')).toBe('ARCHIVED');
+    expect(planCurriculumTransition('ARCHIVED', 'restore')).toBe('DRAFT');
+  });
+
+  it('edits drafts only', () => {
+    expect(() => assertEditable('DRAFT')).not.toThrow();
+    expect(() => assertEditable('PUBLISHED')).toThrow(InvalidStateError);
+  });
+});
+
+describe('assessment submission (PRD §14)', () => {
+  it('requires a result and lesson type', () => {
+    expect(
+      missingForSubmission({ result: null, lessonType: null, hasCompletedRange: false }),
+    ).toEqual(['result', 'lessonType']);
+  });
+
+  it('requires the completed range for a passed Hifz lesson', () => {
+    expect(
+      missingForSubmission({ result: 'PASSED', lessonType: 'SABAQ', hasCompletedRange: false }),
+    ).toEqual(['completedRange']);
+    expect(
+      missingForSubmission({
+        result: 'PASSED',
+        lessonType: 'QAIDA_LESSON',
+        hasCompletedRange: false,
+      }),
+    ).toEqual([]);
+    expect(
+      missingForSubmission({
+        result: 'REPEAT_PARTIAL',
+        lessonType: 'SABAQ',
+        hasCompletedRange: false,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('certificates (PRD §15, AC-38)', () => {
+  it('moves through approval, rejection and revocation', () => {
+    expect(planCertificateTransition('PENDING_APPROVAL', 'approve')).toBe('ISSUED');
+    expect(planCertificateTransition('ISSUED', 'revoke')).toBe('REVOKED');
+    expect(() => planCertificateTransition('REJECTED', 'approve')).toThrow(InvalidStateError);
+  });
+
+  it('needs a second person and, for Hifz, an academic assessment', () => {
+    expect(() =>
+      assertApprovable({
+        kind: 'NAZRA_COMPLETION',
+        requestedById: 'a',
+        approverId: 'a',
+        academicAssessment: undefined,
+      }),
+    ).toThrow(InvalidStateError);
+    expect(() =>
+      assertApprovable({
+        kind: 'HIFZ_COMPLETE',
+        requestedById: 'a',
+        approverId: 'b',
+        academicAssessment: undefined,
+      }),
+    ).toThrow(InvalidInputError);
+    expect(() =>
+      assertApprovable({
+        kind: 'HIFZ_JUZ',
+        requestedById: 'a',
+        approverId: 'b',
+        academicAssessment: 'Juz 30 tested',
+      }),
+    ).not.toThrow();
+  });
+});

@@ -1,0 +1,220 @@
+// Module: booking
+// Requests, bookings, billing periods, agreements and cancellations
+// (PRD §8, §20). Flow: request → Ustad accepts → both accept the agreement →
+// payment verified → confirmed. Sessions are owned by the classes module.
+
+/// A student's (or parent's) request to an Ustad, with a price snapshot.
+model BookingRequest {
+  id              String         @id @default(uuid(7)) @db.Uuid
+  studentId       String         @map("student_id") @db.Uuid
+  teacherId       String         @map("teacher_id") @db.Uuid
+  /// The adult student, or the parent booking for a child. Pays the invoice.
+  requestedById   String         @map("requested_by_id") @db.Uuid
+  packageId       String         @map("package_id") @db.Uuid
+  type            BookingType
+  specialization  Specialization
+  level           LearnerLevel
+  durationMinutes Int            @map("duration_minutes") @db.SmallInt
+  /// Weekly pattern: [{ "weekday": 1, "startMinute": 1080 }], in `timezone`.
+  /// Single-session types hold exact start instants in `sessionStarts` instead.
+  weeklySlots     Json           @map("weekly_slots")
+  sessionStarts   DateTime[]     @map("session_starts") @db.Timestamptz(3)
+  timezone        String
+  startDate       DateTime       @map("start_date") @db.Date
+  /// Price snapshot: subtotal, discount, total and how they were computed.
+  subtotalMinor   Int            @map("subtotal_minor")
+  discountMinor   Int            @default(0) @map("discount_minor")
+  totalMinor      Int            @map("total_minor")
+  currency        String         @default("PKR") @db.Char(3)
+  pricing         Json
+  couponCode      String?        @map("coupon_code")
+  message         String?
+  status          RequestStatus  @default(PENDING)
+  declineReason   String?        @map("decline_reason")
+  expiresAt       DateTime       @map("expires_at") @db.Timestamptz(3)
+  respondedAt     DateTime?      @map("responded_at") @db.Timestamptz(3)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student     StudentProfile @relation(fields: [studentId], references: [id])
+  teacher     TeacherProfile @relation(fields: [teacherId], references: [id])
+  requestedBy User           @relation(fields: [requestedById], references: [id])
+  package     Package        @relation(fields: [packageId], references: [id])
+  booking     Booking?
+
+  @@index([teacherId, status, createdAt])
+  @@index([studentId, createdAt])
+  @@index([requestedById, createdAt])
+  @@index([status, expiresAt])
+  @@map("booking_requests")
+}
+
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  WITHDRAWN
+}
+
+/// An accepted request. Confirmed once the first invoice is verified paid.
+model Booking {
+  id              String         @id @default(uuid(7)) @db.Uuid
+  requestId       String         @unique @map("request_id") @db.Uuid
+  studentId       String         @map("student_id") @db.Uuid
+  teacherId       String         @map("teacher_id") @db.Uuid
+  payerId         String         @map("payer_id") @db.Uuid
+  packageId       String         @map("package_id") @db.Uuid
+  type            BookingType
+  specialization  Specialization
+  level           LearnerLevel
+  durationMinutes Int            @map("duration_minutes") @db.SmallInt
+  sessionsPerWeek Int            @map("sessions_per_week") @db.SmallInt
+  weeklySlots     Json           @map("weekly_slots")
+  timezone        String
+  startDate       DateTime       @map("start_date") @db.Date
+  status          BookingStatus  @default(AWAITING_PAYMENT)
+  /// Unpaid tentative sessions are released at this time.
+  holdExpiresAt   DateTime?      @map("hold_expires_at") @db.Timestamptz(3)
+  confirmedAt     DateTime?      @map("confirmed_at") @db.Timestamptz(3)
+  /// Monthly bookings renew until cancelled.
+  autoRenew       Boolean        @default(false) @map("auto_renew")
+  cancelledAt     DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  cancelReason    String?        @map("cancel_reason")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  request       BookingRequest        @relation(fields: [requestId], references: [id])
+  student       StudentProfile        @relation(fields: [studentId], references: [id])
+  teacher       TeacherProfile        @relation(fields: [teacherId], references: [id])
+  payer         User                  @relation(fields: [payerId], references: [id])
+  package       Package               @relation(fields: [packageId], references: [id])
+  periods       BookingPeriod[]
+  agreement     Agreement?
+  cancellations CancellationRequest[]
+  sessions      ClassSession[]
+  invoices      Invoice[]
+  reviews       Review[]
+
+  @@index([teacherId, status])
+  @@index([studentId, status])
+  @@index([payerId, createdAt])
+  @@index([status, holdExpiresAt])
+  @@map("bookings")
+}
+
+enum BookingStatus {
+  AWAITING_PAYMENT
+  CONFIRMED
+  PAST_DUE
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+/// One billed period: the first purchase or a monthly renewal.
+model BookingPeriod {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  bookingId    String       @map("booking_id") @db.Uuid
+  sequence     Int          @db.SmallInt
+  startsOn     DateTime     @map("starts_on") @db.Date
+  endsOn       DateTime     @map("ends_on") @db.Date
+  sessionCount Int          @map("session_count") @db.SmallInt
+  priceMinor   Int          @map("price_minor")
+  currency     String       @default("PKR") @db.Char(3)
+  status       PeriodStatus @default(PENDING_PAYMENT)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking  Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  sessions ClassSession[]
+  invoice  Invoice?
+
+  @@unique([bookingId, sequence])
+  @@map("booking_periods")
+}
+
+enum PeriodStatus {
+  PENDING_PAYMENT
+  PAID
+  CANCELLED
+}
+
+/// Snapshot of the terms both parties accept (PRD §8, AC-11). Never edited.
+model Agreement {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  bookingId       String   @unique @map("booking_id") @db.Uuid
+  templateVersion String   @map("template_version")
+  /// Parties, course, fees, duration, days and times, validity, payment,
+  /// cancellation and missed-class terms.
+  terms           Json
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  booking     Booking               @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  acceptances AgreementAcceptance[]
+
+  @@map("agreements")
+}
+
+model AgreementAcceptance {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  agreementId String         @map("agreement_id") @db.Uuid
+  userId      String         @map("user_id") @db.Uuid
+  party       AgreementParty
+  version     String
+  ipAddress   String?        @map("ip_address") @db.Inet
+  userAgent   String?        @map("user_agent")
+  acceptedAt  DateTime       @default(now()) @map("accepted_at") @db.Timestamptz(3)
+
+  agreement Agreement @relation(fields: [agreementId], references: [id], onDelete: Cascade)
+
+  @@unique([agreementId, party])
+  @@map("agreement_acceptances")
+}
+
+enum AgreementParty {
+  PAYER
+  USTAD
+}
+
+/// A request to end a booking early (PRD §20). Nothing ends silently.
+model CancellationRequest {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  bookingId      String             @map("booking_id") @db.Uuid
+  requestedById  String             @map("requested_by_id") @db.Uuid
+  reasonCategory CancellationReason @map("reason_category")
+  details        String
+  status         CancellationStatus @default(PENDING)
+  /// Calculated outcome: refund amount, sessions cancelled, sessions credited.
+  outcome        Json?
+  refundMinor    Int?               @map("refund_minor")
+  decisionNote   String?            @map("decision_note")
+  decidedById    String?            @map("decided_by_id") @db.Uuid
+  decidedAt      DateTime?          @map("decided_at") @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([bookingId])
+  @@map("cancellation_requests")
+}
+
+enum CancellationReason {
+  SCHEDULE_CONFLICT
+  TEACHER_ISSUE
+  STUDENT_ISSUE
+  FINANCIAL
+  QUALITY
+  TECHNICAL
+  SAFEGUARDING
+  OTHER
+}
+
+enum CancellationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}

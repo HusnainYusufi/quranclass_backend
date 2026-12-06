@@ -1,0 +1,49 @@
+// Module: storage
+// Files in private S3-compatible object storage. Files are written and read
+// through short-lived presigned URLs only, and are usable only once a
+// malware scan marks them CLEAN (PRD §28).
+
+model FileObject {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  bucket         String
+  key            String
+  purpose        FilePurpose
+  status         FileStatus  @default(PENDING_UPLOAD)
+  contentType    String      @map("content_type")
+  /// Declared at upload start, signed into the upload URL and checked
+  /// against the stored object.
+  sizeBytes      Int         @map("size_bytes")
+  /// Hex SHA-256 computed by the server from the stored bytes. Used to spot
+  /// one proof submitted twice.
+  checksumSha256 String?     @map("checksum_sha256")
+  originalName   String?     @map("original_name")
+  uploadedById   String?     @map("uploaded_by_id") @db.Uuid
+  uploadedAt     DateTime?   @map("uploaded_at") @db.Timestamptz(3)
+  scannedAt      DateTime?   @map("scanned_at") @db.Timestamptz(3)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacherDocument TeacherDocument?
+  paymentProof    Payment?
+
+  @@unique([bucket, key])
+  @@index([checksumSha256])
+  @@index([uploadedById, createdAt])
+  @@map("file_objects")
+}
+
+enum FilePurpose {
+  AVATAR
+  TEACHER_DOCUMENT
+  PAYMENT_PROOF
+  TICKET_ATTACHMENT
+  CMS_MEDIA
+}
+
+enum FileStatus {
+  PENDING_UPLOAD
+  PENDING_SCAN
+  CLEAN
+  INFECTED
+  DELETED
+}
