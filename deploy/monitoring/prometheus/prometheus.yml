@@ -1,0 +1,92 @@
+# Prometheus for Quran Class (docs/ops/observability.md).
+# Targets on other machines are listed in targets/*.yml (file service
+# discovery), so private IPs are set per environment without editing this file.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    # Change to "staging" on the staging machine.
+    environment: production
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # API: GET /metrics behind METRICS_TOKEN (src/infrastructure/observability).
+  - job_name: api
+    authorization:
+      credentials_file: /etc/prometheus/secrets/metrics_token
+    dns_sd_configs:
+      # Every API replica, if the service is scaled.
+      - names: ['api']
+        type: A
+        port: 4000
+
+  # Worker: background jobs and outbox, on its private METRICS_PORT.
+  - job_name: worker
+    authorization:
+      credentials_file: /etc/prometheus/secrets/metrics_token
+    static_configs:
+      - targets: ['worker:9464']
+
+  # Keycloak exposes metrics on its management port (KC_METRICS_ENABLED).
+  - job_name: keycloak
+    static_configs:
+      - targets: ['keycloak:9000']
+
+  - job_name: node
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/node.yml']
+
+  - job_name: postgres
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/postgres.yml']
+
+  - job_name: pgbackrest
+    scrape_interval: 60s
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/pgbackrest.yml']
+
+  # LiveKit server metrics (prometheus_port in the LiveKit config), private network only.
+  - job_name: livekit
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/livekit.yml']
+
+  # External checks through the blackbox exporter: what visitors see.
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/probes-http.yml']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  - job_name: blackbox-tcp
+    metrics_path: /probe
+    params:
+      module: [tcp_tls]
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/probes-tcp.yml']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

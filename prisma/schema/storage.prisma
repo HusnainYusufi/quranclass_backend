@@ -20,6 +20,12 @@ model FileObject {
   uploadedById   String?     @map("uploaded_by_id") @db.Uuid
   uploadedAt     DateTime?   @map("uploaded_at") @db.Timestamptz(3)
   scannedAt      DateTime?   @map("scanned_at") @db.Timestamptz(3)
+  /// Scan attempts so far; failures back off and never mark a file clean.
+  scanAttempts   Int         @default(0) @map("scan_attempts") @db.SmallInt
+  /// A scanner worker holds the file until then (lease), so workers never scan twice at once.
+  scanLeaseUntil DateTime?   @map("scan_lease_until") @db.Timestamptz(3)
+  /// "OK", or the signature clamd reported for an infected file.
+  scanResult     String?     @map("scan_result")
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 

@@ -13,6 +13,8 @@ import {
   type ExceptionView,
   type PutAvailabilityBody,
   putAvailabilitySchema,
+  sessionConflictListSchema,
+  type SessionConflictView,
 } from '../scheduling.contracts.js';
 
 /** The Ustad's weekly teaching windows and time off (PRD §8). */
@@ -44,6 +46,14 @@ export class OwnAvailabilityController {
     return this.availability.listExceptions(actor);
   }
 
+  /** Upcoming classes that clash with time off, holidays or a learner's time off. */
+  @Get('conflicts')
+  @ApiZodResponse(200, sessionConflictListSchema)
+  async conflicts(@CurrentActor() actor: Actor): Promise<{ items: SessionConflictView[] }> {
+    return { items: await this.availability.listConflicts(actor) };
+  }
+
+  /** Answers 409 time-off-conflicts-classes unless booked classes are acknowledged. */
   @Post('exceptions')
   @ApiZodResponse(201, exceptionSchema)
   addException(

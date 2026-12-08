@@ -52,10 +52,32 @@ export type InterviewScoring = z.output<typeof interviewScoringSchema>;
  */
 export const SETTINGS = {
   'students.adultAge': define(int(13, 21), 18, 'Age from which a learner needs no guardian'),
+  // PRD §40 leaves the minimum age to a business decision with the guardian
+  // consent policy; these defaults are placeholders until it is made.
+  'students.minSelfRegistrationAge': define(
+    int(5, 18),
+    13,
+    'Youngest age that may sign up with their own login (with guardian confirmation); younger children are added by a parent. Pending business decision (PRD §40)',
+  ),
+  'students.minChildAge': define(
+    int(2, 12),
+    4,
+    'Youngest age a parent may add as a child learner. Pending business decision (PRD §40)',
+  ),
+  'students.guardianLinkDays': define(
+    int(1, 30),
+    7,
+    'Days a guardian confirmation link stays valid',
+  ),
   'teachers.reapplicationDays': define(
     int(0, 3650),
     90,
     'Days before a rejected applicant may reapply',
+  ),
+  'teachers.formerStudentAccessDays': define(
+    int(0, 365),
+    30,
+    "Days after a learner's last class that their Ustad may still see their progress",
   ),
   'teachers.interviewScoring': define(
     interviewScoringSchema,
@@ -87,6 +109,16 @@ export const SETTINGS = {
     int(0, 60),
     7,
     'Days before an earning becomes withdrawable',
+  ),
+  'finance.verificationSlaHours': define(
+    int(1, 168),
+    24,
+    'Hours finance has to verify a payment before staff are alerted',
+  ),
+  'finance.firstClassAlertHours': define(
+    int(1, 72),
+    12,
+    "Alert staff when an unverified payment's first class is this many hours away",
   ),
   'trial.enabled': define(z.boolean(), true, 'Whether trial classes are offered'),
   'trial.durationMinutes': define(int(10, 60), 20, 'Trial class length'),
@@ -125,6 +157,11 @@ export const SETTINGS = {
     100_000,
     'Smallest withdrawal in minor units (100000 = PKR 1,000)',
   ),
+  'learning.assessmentCorrectionDays': define(
+    int(0, 90),
+    14,
+    'Days after submission an Ustad may correct an assessment (supervisors: always)',
+  ),
   'reviews.minCompletedSessions': define(
     int(0, 50),
     2,
@@ -135,7 +172,34 @@ export const SETTINGS = {
     24,
     'Notice needed to cancel a session without charge',
   ),
+  'cancellation.feeBasisPoints': define(
+    int(0, 10_000),
+    0,
+    'Share of the refund kept as a fee when the learner side cancels (2000 = 20%)',
+  ),
   'classes.earlyJoinMinutes': define(int(0, 60), 10, 'Minutes before start a room opens'),
+  'classes.learnerScreenShare': define(
+    z.boolean(),
+    false,
+    'Learners may share their screen in class (the Ustad always can)',
+  ),
+  'classes.chatEnabled': define(z.boolean(), true, 'Text chat in the live classroom'),
+  'classes.chatRetentionDays': define(int(30, 3650), 365, 'Days in-class chat is kept'),
+  'classes.chatLinksFromMinors': define(
+    z.boolean(),
+    false,
+    'Learners under the adult age may send links in class chat',
+  ),
+  'classes.disputeWindowHours': define(
+    int(0, 720),
+    72,
+    'Hours after a class during which either side may dispute its outcome',
+  ),
+  'attendance.lateNudgeMinutes': define(
+    int(1, 60),
+    3,
+    'Minutes after start before a missing party is told the other is waiting',
+  ),
   'attendance.graceMinutes': define(int(0, 60), 10, 'Minutes before a missing party is a no-show'),
   'attendance.lateThresholdMinutes': define(int(0, 60), 5, 'Minutes after start counted as late'),
   'attendance.minEligiblePercent': define(int(1, 100), 80, 'Overlap needed for a completed class'),
@@ -157,6 +221,48 @@ export const SETTINGS = {
   'otp.ttlMinutes': define(int(1, 60), 10, 'Phone code lifetime'),
   'otp.maxAttempts': define(int(1, 10), 5, 'Wrong codes allowed per phone code'),
   'otp.resendSeconds': define(int(10, 600), 60, 'Wait before a new phone code can be sent'),
+  'security.alertWindowMinutes': define(
+    int(5, 1_440),
+    15,
+    'Window in which repeated security events raise a staff alert',
+  ),
+  'security.failedLoginThreshold': define(
+    int(3, 1_000),
+    10,
+    'Failed sign-ins for one account in the window before staff are alerted',
+  ),
+  'security.otpFailureThreshold': define(
+    int(3, 1_000),
+    10,
+    'Wrong phone codes for one account in the window before staff are alerted',
+  ),
+  'security.accessDeniedThreshold': define(
+    int(3, 1_000),
+    20,
+    'Access refusals for one account in the window before staff are alerted',
+  ),
+  // Retention (PRD §28 child safety, §40). 0 keeps data forever: the retention
+  // periods are a business and legal decision still to be made.
+  'retention.phoneCodesDays': define(
+    int(0, 3_650),
+    0,
+    'Delete phone-code records after this many days (0 keeps them)',
+  ),
+  'retention.deliveryContentDays': define(
+    int(0, 3_650),
+    0,
+    'Remove message text from email/SMS delivery logs after this many days (0 keeps it)',
+  ),
+  'retention.securityEventsDays': define(
+    int(0, 3_650),
+    0,
+    'Delete security events after this many days (0 keeps them)',
+  ),
+  'retention.rejectedApplicantDocumentsDays': define(
+    int(0, 3_650),
+    0,
+    'Delete identity and qualification files of rejected Ustad applicants after this many days (0 keeps them)',
+  ),
   'legal.termsVersion': define(version, '2026-12-01', 'Current terms and conditions version'),
   'legal.privacyVersion': define(version, '2026-12-01', 'Current privacy policy version'),
   'legal.monitoringVersion': define(

@@ -5,6 +5,7 @@ import { summarizeProgress } from '../domain/progress.js';
 import { surah } from '../domain/quran.js';
 import { LearningRepository } from '../infrastructure/learning.repository.js';
 import type { ProgressView } from '../learning.contracts.js';
+import { LearnerInsights } from './learner-insights.js';
 import { LearningAccess } from './learning-access.js';
 import { toAssessmentBrief } from './views.js';
 
@@ -21,14 +22,16 @@ export class ProgressQueries {
     private readonly prisma: PrismaService,
     private readonly repository: LearningRepository,
     private readonly access: LearningAccess,
+    private readonly insights: LearnerInsights,
   ) {}
 
   async get(actor: Actor, studentId: string): Promise<ProgressView> {
     await this.access.forStudent(actor, studentId);
     const where = { studentId, status: 'SUBMITTED' as const };
-    const [records, averages, count, recent] = await Promise.all([
+    const [records, averages, count, recent, insights] = await Promise.all([
       this.prisma.progressRecord.findMany({
-        where: { studentId },
+        // Qaida lessons once wrote reading progress by mistake; they add none.
+        where: { studentId, NOT: { kind: 'NAZRA', lessonType: 'QAIDA_LESSON' } },
         select: { kind: true, surahNumber: true, fromAyah: true, toAyah: true },
       }),
       this.prisma.assessment.aggregate({
@@ -46,6 +49,7 @@ export class ProgressQueries {
       }),
       this.prisma.assessment.count({ where }),
       this.repository.recentSubmitted(studentId, RECENT),
+      this.insights.full(studentId),
     ]);
     const summary = summarizeProgress(
       records.map((record) => ({
@@ -89,6 +93,7 @@ export class ProgressQueries {
         teacherPrompts: oneDecimal(avg.teacherPrompts),
       },
       recentAssessments: recent.map(toAssessmentBrief),
+      ...insights,
     };
   }
 }

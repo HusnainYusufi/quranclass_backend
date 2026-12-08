@@ -1,0 +1,98 @@
+# Manual deploy and rollback (docs/ops/deployment.md, "Routine deploy").
+# Run it from the Actions tab. It connects to the app VPS of the chosen
+# environment over SSH, checks out the backend commit, then runs
+# scripts/ops/deploy.sh (pull, migrate, restart, health check, automatic
+# rollback on failure) or scripts/ops/rollback.sh.
+#
+# Per GitHub environment (staging, production), set:
+#   secrets:   DEPLOY_SSH_KEY (private key of the deploy user)
+#              DEPLOY_KNOWN_HOSTS (ssh-keyscan output for the host, checked by hand)
+#   variables: DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH (default /opt/quranclass)
+# Protect "production" with required reviewers.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        required: true
+      action:
+        description: deploy, or rollback to the previous release
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      api_sha:
+        description: Backend commit to deploy (its CI images must exist). Empty = the selected branch head.
+        type: string
+        required: false
+      portal_sha:
+        description: Portal commit to deploy (quranclass-portal image tag). Required for deploy.
+        type: string
+        required: false
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    env:
+      ACTION: ${{ inputs.action }}
+      API_SHA: ${{ inputs.api_sha || github.sha }}
+      PORTAL_SHA: ${{ inputs.portal_sha }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/quranclass' }}
+    steps:
+      - name: Check inputs
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
+            echo "::error::Set DEPLOY_HOST and DEPLOY_USER variables on the environment."; exit 1
+          fi
+          if [ "$ACTION" = deploy ]; then
+            for sha in "$API_SHA" "$PORTAL_SHA"; do
+              if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+                echo "::error::api_sha and portal_sha must be full 40-character commit SHAs (got '$sha')."; exit 1
+              fi
+            done
+          fi
+
+      - name: SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: ${{ inputs.action }} on ${{ inputs.environment }}
+        run: |
+          if [ "$ACTION" = deploy ]; then
+            remote="set -euo pipefail; cd '$DEPLOY_PATH'; git fetch --quiet origin; git checkout --quiet --detach '$API_SHA'; scripts/ops/deploy.sh '$API_SHA' '$PORTAL_SHA'"
+          else
+            remote="set -euo pipefail; cd '$DEPLOY_PATH'; scripts/ops/rollback.sh"
+          fi
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c \"$remote\""
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### $ACTION on ${{ inputs.environment }}: ${{ job.status }}"
+            if [ "$ACTION" = deploy ]; then
+              echo "- api: \`$API_SHA\`"
+              echo "- portal: \`$PORTAL_SHA\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

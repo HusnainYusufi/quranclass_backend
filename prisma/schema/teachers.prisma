@@ -74,6 +74,7 @@ model TeacherProfile {
   documents              TeacherDocument[]
   rankHistory            TeacherRankRecord[]
   rateProposals          RateProposal[]
+  changeRequests         TeacherChangeRequest[]
   payoutAccounts         PayoutAccount[]
   availabilityRules      AvailabilityRule[]
   availabilityExceptions AvailabilityException[]
@@ -271,6 +272,8 @@ model Interview {
   durationMinutes  Int             @default(45) @map("duration_minutes") @db.SmallInt
   mode             InterviewMode
   meetingUrl       String?         @map("meeting_url")
+  /// Address for IN_PERSON interviews.
+  location         String?
   status           InterviewStatus @default(SCHEDULED)
   cancelReason     String?         @map("cancel_reason")
   invitationSentAt DateTime?       @map("invitation_sent_at") @db.Timestamptz(3)
@@ -383,6 +386,44 @@ enum ProposalStatus {
   APPROVED
   REJECTED
   WITHDRAWN
+}
+
+/// What an approved Ustad asks to change; staff approve every change (PRD §6, §17).
+enum ChangeRequestKind {
+  /// Display name, languages, specializations, age groups, years of experience.
+  PROFILE_DETAILS
+  /// A new certificate or qualification, usually with a document.
+  QUALIFICATION
+  PHOTO
+  INTRO_VIDEO
+  /// Renewed CNIC or other identity documents.
+  IDENTITY_DOCUMENTS
+}
+
+/// Ustad asks, staff approve. Approval applies the payload to the profile;
+/// documents become ACCEPTED teacher documents. At most one PENDING request
+/// per kind, except QUALIFICATION (partial unique index in SQL).
+model TeacherChangeRequest {
+  id           String            @id @default(uuid(7)) @db.Uuid
+  teacherId    String            @map("teacher_id") @db.Uuid
+  kind         ChangeRequestKind
+  /// Proposed values; the shape depends on `kind` (teachers lifecycle contracts).
+  payload      Json
+  /// Files the request relies on (Ustad's uploads, purpose TEACHER_DOCUMENT).
+  fileIds      String[]          @map("file_ids") @db.Uuid
+  note         String?
+  status       ProposalStatus    @default(PENDING)
+  decisionNote String?           @map("decision_note")
+  decidedById  String?           @map("decided_by_id") @db.Uuid
+  decidedAt    DateTime?         @map("decided_at") @db.Timestamptz(3)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  teacher TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([teacherId, createdAt])
+  @@map("teacher_change_requests")
 }
 
 /// Where an Ustad's earnings are paid. Account numbers are encrypted.

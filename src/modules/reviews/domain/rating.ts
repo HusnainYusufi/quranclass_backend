@@ -23,3 +23,22 @@ export function ratingDelta(
 export function firstName(fullName: string): string {
   return fullName.trim().split(/\s+/)[0] ?? '';
 }
+
+/** Average to one decimal, or null with nothing to average. */
+export function average(sum: number, count: number): number | null {
+  return count > 0 ? Math.round((sum * 10) / count) / 10 : null;
+}
+
+export interface DimensionRow {
+  readonly sum: number;
+  readonly count: number;
+}
+
+/** Per-dimension averages; a dimension nobody rated stays null. */
+export function dimensionAverages<K extends string>(
+  rows: Readonly<Record<K, DimensionRow>>,
+): Record<K, number | null> {
+  return Object.fromEntries(
+    Object.entries<DimensionRow>(rows).map(([key, row]) => [key, average(row.sum, row.count)]),
+  ) as Record<K, number | null>;
+}

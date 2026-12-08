@@ -56,8 +56,9 @@ export class ParticipantQueries {
 
   async detail(actor: Actor, sessionId: string): Promise<SessionView> {
     const context = await this.access.requireParticipant(actor, sessionId);
-    const [earlyJoinMinutes, pending, observerPresent] = await Promise.all([
+    const [earlyJoinMinutes, disputeWindowHours, pending, observerPresent] = await Promise.all([
       this.settings.get('classes.earlyJoinMinutes'),
+      this.settings.get('classes.disputeWindowHours'),
       this.prisma.rescheduleRequest.findFirst({ where: { sessionId, status: 'PENDING' } }),
       this.observerPresence([sessionId]),
     ]);
@@ -70,6 +71,7 @@ export class ParticipantQueries {
       actorUserId: actor.userId,
       pendingReschedule: pending,
       observerPresent: observerPresent ? (observerPresent.get(sessionId) ?? false) : null,
+      disputeWindowHours,
     });
   }
 
@@ -82,8 +84,9 @@ export class ParticipantQueries {
       return [];
     }
     const ids = sessions.map((session) => session.id);
-    const [earlyJoinMinutes, parties, pending, observers] = await Promise.all([
+    const [earlyJoinMinutes, disputeWindowHours, parties, pending, observers] = await Promise.all([
       this.settings.get('classes.earlyJoinMinutes'),
+      this.settings.get('classes.disputeWindowHours'),
       this.access.parties(sessions),
       this.prisma.rescheduleRequest.findMany({
         where: { sessionId: { in: ids }, status: 'PENDING' },
@@ -111,6 +114,7 @@ export class ParticipantQueries {
         actorUserId: actor.userId,
         pendingReschedule: pendingBySession.get(session.id) ?? null,
         observerPresent: observers ? (observers.get(session.id) ?? false) : null,
+        disputeWindowHours,
       });
     });
   }

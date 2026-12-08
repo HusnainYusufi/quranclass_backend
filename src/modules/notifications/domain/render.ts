@@ -121,10 +121,14 @@ const EMAIL_COPY = {
   en: {
     open: 'Open Quran Class',
     footer: 'You can choose which notifications you receive in your account settings.',
+    invitationFooter:
+      'You received this email because a learner on Quran Class named you as their guardian. If you were not expecting it, you can ignore it.',
   },
   ur: {
     open: 'قرآن کلاس کھولیں',
     footer: 'آپ اکاؤنٹ کی ترتیبات میں منتخب کر سکتے ہیں کہ کون سی اطلاعات موصول ہوں۔',
+    invitationFooter:
+      'یہ ای میل آپ کو اس لیے ملی کیونکہ قرآن کلاس پر ایک طالب علم نے آپ کو اپنا سرپرست بتایا ہے۔ اگر آپ کو اس کی توقع نہیں تھی تو اسے نظرانداز کر دیں۔',
   },
 } as const;
 
@@ -139,8 +143,14 @@ export function buildEmail(
   rendered: Rendered,
   url: string | null,
   locale: PreferredLanguage,
+  /** `invitation`: for people without an account, who have no settings to change. */
+  footer: 'settings' | 'invitation' = 'settings',
 ): EmailContent {
-  const copy = EMAIL_COPY[locale];
+  const copy = {
+    ...EMAIL_COPY[locale],
+    footer:
+      footer === 'invitation' ? EMAIL_COPY[locale].invitationFooter : EMAIL_COPY[locale].footer,
+  };
   const dir = locale === 'ur' ? 'rtl' : 'ltr';
   const text = [rendered.body, url ? `${copy.open}: ${url}` : null, copy.footer]
     .filter((line): line is string => line !== null)

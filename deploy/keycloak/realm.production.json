@@ -1,0 +1,44 @@
+{
+  "$comment": "Production overlay for docker/keycloak/import/quranclass-realm.json. scripts/ops/render-keycloak-realm.mjs merges it over the development realm (so login flows, roles, password policy, locales and themes stay in one place) and substitutes ${VAR} or ${VAR:-default} from deploy/env/keycloak-realm.env. Clients merge by clientId and identity providers by alias. Development users are dropped; service accounts are kept.",
+  "displayName": "${REALM_DISPLAY_NAME:-Quran Class}",
+  "sslRequired": "all",
+  "bruteForceProtected": true,
+  "smtpServer": {
+    "host": "${SMTP_HOST}",
+    "port": "${SMTP_PORT:-587}",
+    "from": "${SMTP_FROM}",
+    "fromDisplayName": "${SMTP_FROM_NAME:-Quran Class}",
+    "replyTo": "${SMTP_REPLY_TO:-}",
+    "auth": "true",
+    "user": "${SMTP_USER}",
+    "password": "${SMTP_PASSWORD}",
+    "starttls": "${SMTP_STARTTLS:-true}",
+    "ssl": "${SMTP_SSL:-false}"
+  },
+  "clients": [
+    {
+      "clientId": "quranclass-portal",
+      "secret": "${KC_PORTAL_CLIENT_SECRET}",
+      "rootUrl": "https://www.${DOMAIN}",
+      "baseUrl": "/",
+      "redirectUris": ["https://www.${DOMAIN}/*"],
+      "webOrigins": ["https://www.${DOMAIN}"],
+      "attributes": {
+        "post.logout.redirect.uris": "https://www.${DOMAIN}/*"
+      }
+    },
+    {
+      "clientId": "quranclass-backend",
+      "secret": "${KC_BACKEND_CLIENT_SECRET}"
+    }
+  ],
+  "identityProviders": [
+    {
+      "alias": "google",
+      "config": {
+        "clientId": "${GOOGLE_CLIENT_ID:-}",
+        "clientSecret": "${GOOGLE_CLIENT_SECRET:-}"
+      }
+    }
+  ]
+}

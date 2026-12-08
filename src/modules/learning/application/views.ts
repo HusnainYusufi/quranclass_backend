@@ -33,6 +33,11 @@ export function toLessonView(lesson: Lesson): LessonView {
     surahNumber: lesson.surahNumber,
     fromAyah: lesson.fromAyah,
     toAyah: lesson.toAyah,
+    qaidaLesson: lesson.qaidaLesson,
+    qaidaPage: lesson.qaidaPage,
+    exercise: lesson.exercise,
+    completionCriteria: lesson.completionCriteria,
+    tajweedTopic: lesson.tajweedTopic,
   };
 }
 
@@ -72,6 +77,10 @@ export function toAssignmentView(assignment: AssignmentWithLesson): AssignmentVi
     teacherId: assignment.teacherId,
     lessonId: assignment.lessonId,
     lessonTitle: assignment.lesson?.title ?? null,
+    lessonSequence: assignment.lesson?.sequence ?? null,
+    curriculumId: assignment.curriculumId,
+    curriculumTitle: assignment.curriculum?.title ?? null,
+    curriculumLessonCount: assignment.curriculum?._count.lessons ?? null,
     lessonType: assignment.lessonType,
     juz: assignment.juz,
     surahNumber: assignment.surahNumber,
@@ -81,6 +90,9 @@ export function toAssignmentView(assignment: AssignmentWithLesson): AssignmentVi
     fromAyah: assignment.fromAyah,
     toAyah: assignment.toAyah,
     page: assignment.page,
+    qaidaLesson: assignment.qaidaLesson,
+    qaidaPage: assignment.qaidaPage,
+    tajweedTopic: assignment.tajweedTopic,
     previousRevision: assignment.previousRevision,
     instructions: assignment.instructions,
     assignedFor: assignment.assignedFor.toISOString().slice(0, 10),
@@ -89,10 +101,14 @@ export function toAssignmentView(assignment: AssignmentWithLesson): AssignmentVi
   };
 }
 
-/** Supervisor notes are included only when `withSupervisorNotes` is true. */
+/**
+ * Supervisor notes are included only when `withSupervisorNotes` is true.
+ * `correctionDays` gives the Ustad's correction window (setting).
+ */
 export function toAssessmentView(
   assessment: AssessmentWithMistakes,
   withSupervisorNotes: boolean,
+  correctionDays = 14,
 ): AssessmentView {
   return {
     id: assessment.id,
@@ -113,10 +129,17 @@ export function toAssessmentView(
     completedSurah: assessment.completedSurah,
     completedFromAyah: assessment.completedFromAyah,
     completedToAyah: assessment.completedToAyah,
+    qaidaLesson: assessment.qaidaLesson,
+    qaidaPage: assessment.qaidaPage,
+    exercise: assessment.exercise,
+    tajweedTopic: assessment.tajweedTopic,
     result: assessment.result,
     homework: assessment.homework,
     nextLesson: assessment.nextLesson,
     notes: assessment.notes,
+    correctableUntil: assessment.submittedAt
+      ? new Date(assessment.submittedAt.getTime() + correctionDays * 86_400_000)
+      : null,
     ...(withSupervisorNotes ? { supervisorNotes: assessment.supervisorNotes } : {}),
     revision: assessment.revision,
     submittedAt: assessment.submittedAt,
@@ -142,6 +165,8 @@ export function toAssessmentBrief(assessment: Assessment): AssessmentBrief {
     completedSurah: assessment.completedSurah,
     completedFromAyah: assessment.completedFromAyah,
     completedToAyah: assessment.completedToAyah,
+    qaidaLesson: assessment.qaidaLesson,
+    tajweedTopic: assessment.tajweedTopic,
     fluency: assessment.fluency,
     pronunciation: assessment.pronunciation,
     memorizationAccuracy: assessment.memorizationAccuracy,
@@ -157,7 +182,7 @@ export function toAssessmentBrief(assessment: Assessment): AssessmentBrief {
 
 export function toCertificateView(
   certificate: Certificate,
-  names: { studentName: string; teacherName: string | null },
+  names: { studentName: string; teacherName: string | null; approvedByName?: string | null },
   portalUrl: string,
 ): CertificateView {
   const details =
@@ -186,6 +211,8 @@ export function toCertificateView(
     rejectionReason:
       certificate.rejectionReason ??
       (typeof details?.['rejectionReason'] === 'string' ? details['rejectionReason'] : null),
+    approvedByName: names.approvedByName ?? null,
+    hifzExamId: certificate.hifzExamId,
     createdAt: certificate.createdAt,
   };
 }

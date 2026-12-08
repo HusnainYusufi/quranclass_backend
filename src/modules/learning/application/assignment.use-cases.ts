@@ -31,11 +31,15 @@ const CLOSED_SESSION_STATUSES: ReadonlySet<SessionStatus> = new Set(['CANCELLED'
 interface AssignmentFields {
   lessonType: LessonType;
   lessonId: string | null;
+  curriculumId: string | null;
   juz: number | null;
   surahNumber: number | null;
   fromAyah: number | null;
   toAyah: number | null;
   page: number | null;
+  qaidaLesson: number | null;
+  qaidaPage: number | null;
+  tajweedTopic: string | null;
   previousRevision: string | null;
   instructions: string | null;
 }
@@ -147,7 +151,12 @@ export class AssignmentUseCases {
   ): Promise<Page<AssignmentView>> {
     await this.access.forStudent(actor, studentId);
     const rows = await this.repository.listAssignments(
-      { studentId, ...(query.status ? { status: query.status } : {}) },
+      {
+        studentId,
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.kind === 'homework' ? { sessionId: null } : {}),
+        ...(query.kind === 'class' ? { sessionId: { not: null } } : {}),
+      },
       query.cursor,
       query.limit,
     );
@@ -160,17 +169,25 @@ export class AssignmentUseCases {
     const merged: AssignmentFields = {
       lessonType: body.lessonType ?? assignment.lessonType,
       lessonId: pick(body.lessonId, assignment.lessonId),
+      curriculumId: pick(body.curriculumId, assignment.curriculumId),
       juz: pick(body.juz, assignment.juz),
       surahNumber: pick(body.surahNumber, assignment.surahNumber),
       fromAyah: pick(body.fromAyah, assignment.fromAyah),
       toAyah: pick(body.toAyah, assignment.toAyah),
       page: pick(body.page, assignment.page),
+      qaidaLesson: pick(body.qaidaLesson, assignment.qaidaLesson),
+      qaidaPage: pick(body.qaidaPage, assignment.qaidaPage),
+      tajweedTopic: pick(body.tajweedTopic, assignment.tajweedTopic),
       previousRevision: pick(body.previousRevision, assignment.previousRevision),
       instructions: pick(body.instructions, assignment.instructions),
     };
     // A changed range recomputes the juz unless the caller set one.
     if (body.juz === undefined && body.surahNumber !== undefined) {
       merged.juz = null;
+    }
+    // A new lesson takes its program from the lesson.
+    if (body.lessonId !== undefined && body.curriculumId === undefined) {
+      merged.curriculumId = null;
     }
     const fields = await this.resolveFields(merged);
     await this.prisma.$transaction(async (tx) => {
@@ -222,7 +239,10 @@ export class AssignmentUseCases {
     return assignment;
   }
 
-  /** Validates references; copies the range of a curriculum lesson when none is given. */
+  /**
+   * Validates references; copies the range and Qaida or Tajweed detail of a
+   * curriculum lesson when none is given, and links the lesson's program.
+   */
   private async resolveFields(fields: AssignmentFields): Promise<AssignmentFields> {
     const resolved = { ...fields };
     if (resolved.lessonId) {
@@ -233,10 +253,28 @@ export class AssignmentUseCases {
           'The lesson must belong to a published curriculum.',
         );
       }
+      if (resolved.curriculumId && resolved.curriculumId !== lesson.curriculumId) {
+        throw new InvalidInputError(
+          'lesson-not-in-curriculum',
+          'The lesson belongs to a different program.',
+        );
+      }
+      resolved.curriculumId = lesson.curriculumId;
       if (resolved.surahNumber === null && lesson.surahNumber !== null) {
         resolved.surahNumber = lesson.surahNumber;
         resolved.fromAyah = lesson.fromAyah;
         resolved.toAyah = lesson.toAyah;
+      }
+      resolved.qaidaLesson ??= lesson.qaidaLesson;
+      resolved.qaidaPage ??= lesson.qaidaPage;
+      resolved.tajweedTopic ??= lesson.tajweedTopic;
+    } else if (resolved.curriculumId) {
+      const curriculum = await this.repository.findCurriculum(resolved.curriculumId);
+      if (!curriculum || curriculum.status !== 'PUBLISHED') {
+        throw new InvalidInputError(
+          'curriculum-not-available',
+          'The program must be a published curriculum.',
+        );
       }
     }
     const { surahNumber, fromAyah, toAyah } = resolved;
@@ -288,11 +326,15 @@ function normalize(body: SessionAssignmentBody): AssignmentFields {
   return {
     lessonType: body.lessonType,
     lessonId: body.lessonId ?? null,
+    curriculumId: body.curriculumId ?? null,
     juz: body.juz ?? null,
     surahNumber: body.surahNumber ?? null,
     fromAyah: body.fromAyah ?? null,
     toAyah: body.toAyah ?? null,
     page: body.page ?? null,
+    qaidaLesson: body.qaidaLesson ?? null,
+    qaidaPage: body.qaidaPage ?? null,
+    tajweedTopic: body.tajweedTopic ?? null,
     previousRevision: body.previousRevision ?? null,
     instructions: body.instructions ?? null,
   };

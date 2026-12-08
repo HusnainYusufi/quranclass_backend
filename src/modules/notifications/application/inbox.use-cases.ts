@@ -4,7 +4,9 @@ import { NotFoundError } from '../../../common/errors/domain-error.js';
 import { type Page, toPage } from '../../../common/http/pagination.js';
 import type { Notification, NotificationChannel } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service.js';
-import { LOCKED_CHANNELS } from '../domain/delivery-policy.js';
+import { LOCKED_CHANNELS, OPT_IN_CHANNELS } from '../domain/delivery-policy.js';
+import { PushSender } from '../infrastructure/push-sender.js';
+import { WhatsAppSender } from '../infrastructure/whatsapp-sender.js';
 import type {
   NotificationListQuery,
   NotificationView,
@@ -13,13 +15,26 @@ import type {
 } from '../notifications.contracts.js';
 
 const CHANNELS: readonly NotificationChannel[] = ['IN_APP', 'EMAIL', 'SMS', 'PUSH', 'WHATSAPP'];
-/** Channels with a working sender today; PUSH and WHATSAPP are planned (PRD §19). */
-const AVAILABLE: ReadonlySet<NotificationChannel> = new Set(['IN_APP', 'EMAIL', 'SMS']);
 
 /** The signed-in user's notifications and channel preferences. */
 @Injectable()
 export class InboxUseCases {
-  constructor(private readonly prisma: PrismaService) {}
+  /** Channels with a working sender in this deployment. */
+  private readonly available: ReadonlySet<NotificationChannel>;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    push: PushSender,
+    whatsapp: WhatsAppSender,
+  ) {
+    this.available = new Set<NotificationChannel>([
+      'IN_APP',
+      'EMAIL',
+      'SMS',
+      ...(push.configured ? (['PUSH'] as const) : []),
+      ...(whatsapp.configured ? (['WHATSAPP'] as const) : []),
+    ]);
+  }
 
   async list(actor: Actor, query: NotificationListQuery): Promise<Page<NotificationView>> {
     const rows = await this.prisma.notification.findMany({
@@ -73,9 +88,12 @@ export class InboxUseCases {
     return {
       channels: CHANNELS.map((channel) => ({
         channel,
-        enabled: LOCKED_CHANNELS.has(channel) ? true : (stored.get(channel) ?? true),
+        // WhatsApp is opt-in; other channels are on until turned off.
+        enabled: LOCKED_CHANNELS.has(channel)
+          ? true
+          : (stored.get(channel) ?? !OPT_IN_CHANNELS.has(channel)),
         locked: LOCKED_CHANNELS.has(channel),
-        available: AVAILABLE.has(channel),
+        available: this.available.has(channel),
       })),
     };
   }

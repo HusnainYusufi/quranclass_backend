@@ -4,6 +4,7 @@ import { Role } from '../../../common/auth/role.js';
 import {
   ConflictError,
   InvalidInputError,
+  InvalidStateError,
   NotFoundError,
 } from '../../../common/errors/domain-error.js';
 import type { ClientMeta } from '../../../common/http/client-meta.js';
@@ -31,12 +32,23 @@ export class OnboardUseCase {
   ) {}
 
   async execute(actor: Actor, body: OnboardingBody, client: ClientMeta): Promise<MeResponse> {
-    const adultAge = await this.settings.get('students.adultAge');
-    const isAdult = ageInYears(body.dateOfBirth, new Date()) >= adultAge;
+    const [adultAge, minimumAge] = await Promise.all([
+      this.settings.get('students.adultAge'),
+      this.settings.get('students.minSelfRegistrationAge'),
+    ]);
+    const age = ageInYears(body.dateOfBirth, new Date());
+    const isAdult = age >= adultAge;
     if (body.accountType !== 'STUDENT' && !isAdult) {
       throw new InvalidInputError(
         'adult-required',
         `Parents and Ustads must be at least ${adultAge}.`,
+      );
+    }
+    if (body.accountType === 'STUDENT' && age < minimumAge) {
+      throw new InvalidInputError(
+        'below-minimum-age',
+        `Learners under ${minimumAge} are added by a parent from the parent's account.`,
+        { minimumAge },
       );
     }
     if (body.accountType === 'STUDENT' && !isAdult && !body.guardian) {
@@ -61,6 +73,19 @@ export class OnboardUseCase {
       }
       if (user.onboardedAt !== null || actor.isStaff) {
         throw new ConflictError('already-onboarded', 'This account has already completed sign-up.');
+      }
+      // Sign-up order is email, then phone, then profile (PRD §5, AC-01).
+      if (user.phoneVerifiedAt === null) {
+        throw new InvalidStateError(
+          'phone-not-verified',
+          'Verify your mobile number before completing sign-up.',
+        );
+      }
+      if (body.guardian && user.email && body.guardian.email === user.email.toLowerCase()) {
+        throw new InvalidInputError(
+          'guardian-email-is-yours',
+          'Enter your parent’s or guardian’s email address, not your own.',
+        );
       }
       await this.identity.updateProfile(
         actor.userId,

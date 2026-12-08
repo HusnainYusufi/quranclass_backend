@@ -247,6 +247,21 @@ export class ReportsQueries {
         FROM quality_samples
         WHERE sampled_at >= ${start} AND sampled_at < ${end}
       `);
+      // Join telemetry from the classroom (tap on Join to connected).
+      const [joins] = await tx.$queryRaw<JoinRow[]>(Prisma.sql`
+        SELECT
+          count(*) AS attempts,
+          count(*) FILTER (WHERE outcome = 'FAILED') AS failures,
+          percentile_cont(0.5) WITHIN GROUP (ORDER BY join_ms)
+            FILTER (WHERE outcome = 'CONNECTED')::float8 AS p50_ms,
+          percentile_cont(0.95) WITHIN GROUP (ORDER BY join_ms)
+            FILTER (WHERE outcome = 'CONNECTED')::float8 AS p95_ms,
+          count(*) FILTER (WHERE outcome = 'CONNECTED' AND candidate_type = 'relay') AS relayed,
+          count(*) FILTER (WHERE outcome = 'CONNECTED' AND protocol = 'tcp') AS tcp,
+          count(*) FILTER (WHERE network_verdict IN ('weak', 'failed')) AS weak_network
+        FROM class_join_attempts
+        WHERE attempted_at >= ${start} AND attempted_at < ${end} AND role <> 'OBSERVER'
+      `);
 
       const outcomes = toOutcomes(totals);
       const finalized =
@@ -277,6 +292,7 @@ export class ReportsQueries {
           poorShareBp: rateBp(num(quality?.poor ?? 0), samples),
           audioOnlyShareBp: rateBp(num(quality?.audio_only ?? 0), samples),
         },
+        joins: joinMetrics(joins),
       };
     });
   }
@@ -292,6 +308,9 @@ export class ReportsQueries {
       Prisma.sql`t.status <> 'APPLICANT'`,
       ...(query.status ? [Prisma.sql`t.status::text = ${query.status}`] : []),
       ...(query.q ? [Prisma.sql`position(lower(${query.q}) IN lower(t.display_name)) > 0`] : []),
+      ...(query.specialization
+        ? [Prisma.sql`${query.specialization}::"Specialization" = ANY(t.specializations)`]
+        : []),
       ...(query.cursor ? [Prisma.sql`t.id < ${query.cursor}::uuid`] : []),
     ];
     const rows = await this.snapshot((tx) =>
@@ -312,14 +331,17 @@ export class ReportsQueries {
           commission: Big;
           pending_balance: Big;
           available_balance: Big;
+          quality_score: number | null;
         }[]
       >(Prisma.sql`
         SELECT
           t.id, t.display_name, t.status::text AS status, t.rank::text AS rank, t.currency,
           t.rating_sum, t.rating_count, t.completed_classes,
           s.completed, s.ustad_no_shows, s.student_no_shows,
-          e.earned_net, e.commission, b.pending_balance, b.available_balance
+          e.earned_net, e.commission, b.pending_balance, b.available_balance,
+          q.score AS quality_score
         FROM teacher_profiles t
+        LEFT JOIN teacher_quality_scores q ON q.teacher_id = t.id
         CROSS JOIN LATERAL (
           SELECT
             count(*) FILTER (WHERE cs.status = 'COMPLETED') AS completed,
@@ -365,6 +387,7 @@ export class ReportsQueries {
       commissionMinor: num(row.commission),
       pendingBalanceMinor: num(row.pending_balance),
       availableBalanceMinor: num(row.available_balance),
+      qualityScore: row.quality_score,
     }));
     const last = items.at(-1);
     return {
@@ -387,7 +410,7 @@ export class ReportsQueries {
 }
 
 /** Start (inclusive) and end (exclusive) instants of a calendar range in a zone. */
-function bounds(range: DateRange, timeZone: string): { start: Prisma.Sql; end: Prisma.Sql } {
+export function bounds(range: DateRange, timeZone: string): { start: Prisma.Sql; end: Prisma.Sql } {
   return {
     start: Prisma.sql`((${range.from})::date::timestamp AT TIME ZONE ${timeZone})`,
     end: Prisma.sql`(((${range.to})::date + 1)::timestamp AT TIME ZONE ${timeZone})`,
@@ -419,4 +442,31 @@ function toMoney(rows: readonly MoneyRow[]): { currency: string; amountMinor: nu
 
 function toStatusCounts(rows: readonly { status: string; n: Big }[]): Record<string, number> {
   return Object.fromEntries(rows.map((row) => [row.status, num(row.n)]));
+}
+
+export interface JoinRow {
+  attempts: Big;
+  failures: Big;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  relayed: Big;
+  tcp: Big;
+  weak_network: Big;
+}
+
+/** Join telemetry as report figures; shares of connected joins exclude failures. */
+export function joinMetrics(row: JoinRow | undefined): ClassesReport['joins'] {
+  const attempts = num(row?.attempts ?? 0);
+  const failures = num(row?.failures ?? 0);
+  const connected = attempts - failures;
+  return {
+    attempts,
+    failures,
+    failureRateBp: rateBp(failures, attempts),
+    p50JoinMs: roundOrNull(row?.p50_ms ?? null),
+    p95JoinMs: roundOrNull(row?.p95_ms ?? null),
+    relayShareBp: rateBp(num(row?.relayed ?? 0), connected),
+    tcpShareBp: rateBp(num(row?.tcp ?? 0), connected),
+    weakNetworkShareBp: rateBp(num(row?.weak_network ?? 0), attempts),
+  };
 }

@@ -37,6 +37,21 @@ export const pageViewSchema = z.object({
 });
 export type PageView = z.infer<typeof pageViewSchema>;
 
+/** A published page in the public index (sitemap, footer, help centre); no body. */
+export const pageSummarySchema = z.object({
+  slug: z.string(),
+  locale: localeSchema,
+  title: z.string(),
+  seoDescription: z.string().nullable(),
+  publishedAt: iso.nullable(),
+  updatedAt: iso,
+});
+export type PageSummary = z.infer<typeof pageSummarySchema>;
+
+/** Every published page, or one language's with `locale`. */
+export const pageIndexQuerySchema = z.strictObject({ locale: localeSchema.optional() });
+export type PageIndexQuery = z.infer<typeof pageIndexQuerySchema>;
+
 export const createPageSchema = z.strictObject({
   slug: slugSchema,
   locale: localeSchema,

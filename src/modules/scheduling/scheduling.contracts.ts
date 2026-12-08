@@ -42,6 +42,12 @@ export const createExceptionSchema = z
     startsAt: z.iso.datetime({ offset: true }).transform((value) => new Date(value)),
     endsAt: z.iso.datetime({ offset: true }).transform((value) => new Date(value)),
     reason: z.string().trim().max(500).optional(),
+    /**
+     * Booked classes fall in this time: add it anyway. Both sides are then
+     * asked to move those classes. Without it the API answers 409
+     * `time-off-conflicts-classes` listing them.
+     */
+    acknowledgeConflicts: z.boolean().default(false),
   })
   .refine((body) => body.startsAt < body.endsAt, {
     message: 'The end must be after the start.',
@@ -66,6 +72,8 @@ export const createHolidaySchema = z
     nameUr: z.string().trim().min(1).max(120).optional(),
     startsOn: isoDateInput,
     endsOn: isoDateInput,
+    /** Booked classes fall on these days: add the holiday anyway and notify both sides. */
+    acknowledgeConflicts: z.boolean().default(false),
   })
   .refine((body) => body.startsOn <= body.endsOn, {
     message: 'The last day cannot be before the first day.',
@@ -111,3 +119,60 @@ export const freeSlotsSchema = z.object({
   slots: z.array(z.iso.datetime()),
 });
 export type FreeSlotsView = z.infer<typeof freeSlotsSchema>;
+
+// ── Clashes with booked classes (PRD §8) ────────────────────────────────────
+
+export const sessionConflictSchema = z.object({
+  sessionId: z.uuid(),
+  bookingId: z.uuid(),
+  startsAt: z.iso.datetime(),
+  endsAt: z.iso.datetime(),
+  /** TENTATIVE (held, unpaid) or SCHEDULED. */
+  status: z.string(),
+  teacherId: z.uuid(),
+  studentId: z.uuid(),
+  studentName: z.string(),
+  /** What the class clashes with. */
+  source: z.enum(['TIME_OFF', 'HOLIDAY', 'LEARNER_TIME_OFF']),
+});
+export type SessionConflictView = z.infer<typeof sessionConflictSchema>;
+export const sessionConflictListSchema = z.object({ items: z.array(sessionConflictSchema) });
+
+// ── Learner time off (PRD §8) ───────────────────────────────────────────────
+
+export const createLearnerTimeOffSchema = z
+  .object({
+    startsOn: isoDateInput,
+    endsOn: isoDateInput,
+    /** Zone the dates are in; defaults to the caller's profile zone. */
+    timezone: timeZoneSchema.optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .refine((body) => body.startsOn <= body.endsOn, {
+    message: 'The last day cannot be before the first day.',
+    path: ['endsOn'],
+  });
+export type CreateLearnerTimeOffBody = z.infer<typeof createLearnerTimeOffSchema>;
+
+export const learnerTimeOffSchema = z.object({
+  id: z.uuid(),
+  studentId: z.uuid(),
+  startsOn: z.iso.date(),
+  endsOn: z.iso.date(),
+  timezone: z.string(),
+  reason: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type LearnerTimeOffView = z.infer<typeof learnerTimeOffSchema>;
+export const learnerTimeOffListSchema = z.object({ items: z.array(learnerTimeOffSchema) });
+
+/** The new time off and the booked classes inside it, to move or keep. */
+export const learnerTimeOffCreatedSchema = z.object({
+  timeOff: learnerTimeOffSchema,
+  conflicts: z.array(sessionConflictSchema),
+});
+export type LearnerTimeOffCreatedView = z.infer<typeof learnerTimeOffCreatedSchema>;
+
+/** Holiday creation result: the holiday and how many booked classes it touched. */
+export const holidayCreatedSchema = holidaySchema.extend({ conflictingClasses: z.int() });
+export type HolidayCreatedView = z.infer<typeof holidayCreatedSchema>;

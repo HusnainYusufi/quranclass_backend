@@ -1,0 +1,264 @@
+# Production and staging stack (docs/ops/deployment.md). One file, three
+# machines, chosen with profiles:
+#
+#   app VPS:   docker compose -f docker-compose.prod.yml --env-file deploy/env/compose.env --profile app up -d
+#   db VPS:    ... --profile db up -d
+#   media VPS: ... --profile media up -d
+#   staging: ... --profile app --profile db up -d on one VPS, --profile media on a
+#   second small one (nginx and Caddy both need ports 80 and 443)
+#
+# Migrations run as a one-off before a new API starts (scripts/ops/deploy.sh):
+#   ... --profile migrate run --rm migrate
+#
+# Machines talk over the provider's private network (APP_/DB_/MEDIA_PRIVATE_IP).
+# Only nginx (app), Caddy and LiveKit's ICE/TURN ports (media) face the internet.
+# Secrets live in deploy/env/*.env (root-only, never committed); compose.env
+# holds the non-secret values interpolated below.
+
+name: quranclass
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: '5'
+
+x-restart: &restart
+  restart: unless-stopped
+  logging: *logging
+
+x-api-image: &api-image ${REGISTRY:?set REGISTRY in compose.env}/quranclass-api:${API_IMAGE_TAG:?set API_IMAGE_TAG}
+
+services:
+  # ---------------------------------------------------------------- app VPS
+  nginx:
+    <<: *restart
+    profiles: [app]
+    image: nginx:1.29-alpine
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in compose.env}
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/rendered
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/snippets:/etc/nginx/snippets:ro
+      - ./deploy/nginx/app:/etc/nginx/templates:ro
+      # Cloudflare Origin CA certificate for *.DOMAIN (docs/ops/deployment.md §TLS).
+      - ${TLS_DIR:-./deploy/tls}:/etc/nginx/tls:ro
+    depends_on:
+      - portal
+      - api
+      - keycloak
+    networks: [app]
+
+  portal:
+    <<: *restart
+    profiles: [app]
+    image: ${REGISTRY}/quranclass-portal:${PORTAL_IMAGE_TAG:?set PORTAL_IMAGE_TAG}
+    env_file: ./deploy/env/portal.env
+    environment:
+      # Server-to-server calls stay on the private Docker network.
+      API_BASE_URL: http://api:4000/api/v1
+      APP_VERSION: ${PORTAL_IMAGE_TAG}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app]
+
+  api:
+    <<: *restart
+    profiles: [app]
+    image: *api-image
+    env_file: ./deploy/env/api.env
+    environment:
+      NODE_ENV: production
+      RUN_JOBS: 'false'
+      APP_VERSION: ${API_IMAGE_TAG}
+    networks: [app]
+
+  worker:
+    <<: *restart
+    profiles: [app]
+    image: *api-image
+    command: ['node', '--import', './dist/instrument.js', 'dist/worker.js']
+    env_file: ./deploy/env/api.env
+    environment:
+      NODE_ENV: production
+      RUN_JOBS: 'true'
+      METRICS_PORT: '9464'
+      APP_VERSION: ${API_IMAGE_TAG}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9464/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app]
+
+  migrate:
+    profiles: [migrate]
+    image: ${REGISTRY}/quranclass-migrate:${API_IMAGE_TAG}
+    # DATABASE_URL here is the schema owner (quranclass_owner), not the API's role.
+    env_file: ./deploy/env/migrate.env
+    logging: *logging
+    networks: [app]
+
+  keycloak:
+    <<: *restart
+    profiles: [app]
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_VERSION:-26.8}
+    # Imports the rendered realm on first start only (scripts/ops/render-keycloak-realm.mjs).
+    command: ['start', '--import-realm']
+    env_file: ./deploy/env/keycloak.env
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://${DB_PRIVATE_IP:?set DB_PRIVATE_IP}:5432/keycloak
+      KC_HOSTNAME: https://auth.${DOMAIN}
+      # TLS ends at Nginx; trust its X-Forwarded-* headers.
+      KC_HTTP_ENABLED: 'true'
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: 'true'
+      KC_METRICS_ENABLED: 'true'
+      KC_LOG_LEVEL: info
+    volumes:
+      - ./deploy/keycloak/rendered:/opt/keycloak/data/import:ro
+      # Login and email themes (Urdu), when present: docker/keycloak/themes.
+      - ./docker/keycloak/themes:/opt/keycloak/themes:ro
+    # Admin console through an SSH tunnel only (docs/ops/deployment.md §Keycloak).
+    ports:
+      - '127.0.0.1:8180:8080'
+    networks: [app]
+
+  clamav:
+    <<: *restart
+    profiles: [app]
+    # Upload scanning (PRD §28). Needs about 3 GB of RAM while reloading signatures.
+    image: clamav/clamav-debian:stable
+    environment:
+      CLAMD_CONF_StreamMaxLength: 110M
+      CLAMD_CONF_MaxFileSize: 110M
+      CLAMD_CONF_MaxScanSize: 220M
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 600s
+    networks: [app]
+
+  # ----------------------------------------------------------------- db VPS
+  postgres:
+    <<: *restart
+    profiles: [db]
+    # postgres:18 plus pgBackRest (deploy/postgres/Dockerfile).
+    image: ${REGISTRY}/quranclass-postgres:${POSTGRES_IMAGE_TAG:-18}
+    command: ['postgres', '-c', 'config_file=/etc/postgresql/postgresql.conf']
+    # pgbackrest.env: repository and encryption settings for WAL archiving.
+    env_file: [./deploy/env/postgres.env, ./deploy/env/pgbackrest.env]
+    shm_size: 1g
+    ports:
+      # Private network only; the firewall also drops 5432 from the internet.
+      - '${DB_PRIVATE_IP}:5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - pgbackrest-spool:/var/spool/pgbackrest
+      - ./deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./deploy/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./deploy/postgres/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 2m
+    networks: [db]
+
+  postgres-exporter:
+    <<: *restart
+    profiles: [db]
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    env_file: ./deploy/env/postgres-exporter.env
+    ports:
+      - '${DB_PRIVATE_IP}:9187:9187'
+    depends_on: [postgres]
+    networks: [db]
+
+  pgbackrest-exporter:
+    <<: *restart
+    profiles: [db]
+    # Backup age and status for alerts (deploy/monitoring/prometheus/rules).
+    # Bundles its own pgBackRest; reads the same repository settings.
+    image: woblerr/pgbackrest_exporter:${PGBACKREST_EXPORTER_VERSION:-latest}
+    command: ['--backrest.config=/etc/pgbackrest/pgbackrest.conf']
+    env_file: ./deploy/env/pgbackrest.env
+    ports:
+      - '${DB_PRIVATE_IP}:9854:9854'
+    volumes:
+      - ./deploy/postgres/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
+    networks: [db]
+
+  # -------------------------------------------------------------- media VPS
+  livekit:
+    <<: *restart
+    profiles: [media]
+    image: livekit/livekit-server:${LIVEKIT_VERSION:-latest}
+    # Host networking: WebRTC needs the real public IP and a wide UDP range.
+    network_mode: host
+    command: ['--config', '/etc/livekit.yaml']
+    env_file: ./deploy/env/livekit.env
+    volumes:
+      # Rendered from docker/livekit/livekit.production.yaml by
+      # scripts/ops/render-livekit-config.sh. TURN/TLS is terminated by
+      # Caddy (external_tls), so LiveKit holds no certificate.
+      - ./deploy/livekit/rendered/livekit.yaml:/etc/livekit.yaml:ro
+
+  caddy:
+    <<: *restart
+    profiles: [media]
+    # TLS for rtc.DOMAIN (signalling) and turn.DOMAIN (TURN/TLS) on one public
+    # 443, routed by SNI, with automatic Let's Encrypt certificates
+    # (docs/MEDIA.md). Config rendered from docker/livekit/caddy.production.yaml
+    # by scripts/ops/render-livekit-config.sh. Needs 80/tcp open for ACME.
+    image: livekit/caddyl4:${CADDY_L4_VERSION:-latest}
+    network_mode: host
+    command: ['run', '--config', '/etc/caddy.yaml', '--adapter', 'yaml']
+    volumes:
+      - ./deploy/livekit/rendered/caddy.yaml:/etc/caddy.yaml:ro
+      - caddy-data:/data
+
+  # ------------------------------------------------------------- every host
+  node-exporter:
+    <<: *restart
+    profiles: [app, db, media]
+    image: quay.io/prometheus/node-exporter:v1.9.1
+    # Host networking, so listen on this machine's private address only.
+    command: ['--path.rootfs=/host', '--web.listen-address=${HOST_PRIVATE_IP:?set HOST_PRIVATE_IP}:9100']
+    network_mode: host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+
+networks:
+  # Fixed names so the monitoring stack (docker-compose.ops.yml) can join.
+  app:
+    name: quranclass_app
+  db:
+    name: quranclass_db
+
+volumes:
+  clamav-data:
+  postgres-data:
+  pgbackrest-spool:
+  caddy-data:

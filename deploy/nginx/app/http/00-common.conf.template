@@ -1,0 +1,51 @@
+# App VPS: shared settings, upstreams and catch-all servers.
+# Hosts (docs/ops/deployment.md): www (portal, canonical), app and admin
+# (redirect to www), api (backend), auth (Keycloak). rtc and turn live on the
+# media VPS and are not proxied by Cloudflare.
+
+include /etc/nginx/snippets/cloudflare-real-ip.conf;
+
+# Edge rate limits, per visitor IP. Generous on purpose: Pakistani mobile
+# carriers put many people behind one address (CGNAT). The API applies its
+# own per-user limits behind these.
+limit_req_zone $binary_remote_addr zone=portal_ip:20m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=api_ip:20m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=auth_ip:10m rate=5r/s;
+limit_conn_zone $binary_remote_addr zone=conn_ip:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
+upstream portal {
+    zone upstream_portal 64k;
+    server portal:3300 resolve;
+    keepalive 32;
+}
+
+upstream api {
+    zone upstream_api 64k;
+    server api:4000 resolve;
+    keepalive 32;
+}
+
+upstream keycloak {
+    zone upstream_keycloak 64k;
+    server keycloak:8080 resolve;
+    keepalive 16;
+}
+
+# Plain HTTP only redirects (Cloudflare "Always Use HTTPS" does this first).
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 301 https://$host$request_uri;
+}
+
+# Unknown host names get no certificate and no content.
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    http2 on;
+    server_name _;
+    ssl_reject_handshake on;
+}

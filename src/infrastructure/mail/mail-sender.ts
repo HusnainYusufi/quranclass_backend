@@ -25,6 +25,18 @@ export class MailSender {
         : null;
   }
 
+  /** "log" when email is only logged; otherwise whether the SMTP server accepts a connection. */
+  async verify(): Promise<'log' | boolean> {
+    if (!this.transport) {
+      return 'log';
+    }
+    try {
+      return await this.transport.verify();
+    } catch {
+      return false;
+    }
+  }
+
   async send(message: MailMessage): Promise<void> {
     if (!this.transport) {
       this.logger.log({ to: message.to, subject: message.subject }, 'Email (log provider)');

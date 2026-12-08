@@ -1,11 +1,13 @@
 // Dev only: drives booking → payment → class → assessment → earnings → payout,
 // plus cancellation/refund, support, notifications, reviews, reports and staff,
 // through the real API, Keycloak, PostgreSQL, object storage and LiveKit webhooks.
+// The class is simulated with signed webhooks, not real participants, so run the API
+// with ATTENDANCE_RECONCILE=false or the LiveKit cross-check closes the fake joins.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { AccessToken } from 'livekit-server-sdk';
 
-const API = 'http://localhost:4000/api/v1';
+const API = process.env.API ?? 'http://localhost:4000/api/v1';
 const KC_LOGIN = new URL('./kc-login.mjs', import.meta.url).pathname;
 const token = (user, pass) => execFileSync('node', [KC_LOGIN, user, pass], { encoding: 'utf8' });
 const PG_CONTAINER = process.env.PG_CONTAINER ?? 'quranclass-postgres-1';
@@ -77,7 +79,11 @@ const ustadMe = (await call(ustad, 'GET', '/me')).json;
 const studentMe = (await call(student, 'GET', '/me')).json;
 const teacherId = sql(`select id from teacher_profiles where user_id='${ustadMe.id}'`);
 const studentId = sql(`select id from student_profiles where user_id='${studentMe.id}'`);
-const childId = sql(`select s.id from student_profiles s join users u on u.id=s.user_id where u.keycloak_id is null limit 1`);
+const parentMe = (await call(parent, 'GET', '/me')).json;
+// An active, unarchived child of this parent (archived or closed children cannot be booked).
+const childId = sql(`select s.id from student_profiles s join users u on u.id=s.user_id join guardian_students gs on gs.student_id=s.id join guardian_profiles g on g.id=gs.guardian_id where u.keycloak_id is null and u.status='ACTIVE' and s.archived_at is null and g.user_id='${parentMe.id}' order by s.created_at limit 1`);
+// Dev fixture: payers need a verified phone to book (PRD §5, AC-01). e2e-onboarding verifies them through OTP.
+sql(`update users set phone = coalesce(phone, '+9230011100' || lpad((abs(hashtext(id::text)) % 100)::text, 2, '0')), phone_verified_at = coalesce(phone_verified_at, now()) where id in ('${studentMe.id}', '${parentMe.id}')`);
 console.log('    teacher', teacherId, 'student', studentId, 'child', childId);
 
 // Book wall times (:30) that earlier runs left free, so the script can be repeated.
@@ -91,7 +97,8 @@ console.log('\n== Ustad availability (PRD §8)');
 await call(ustad, 'PATCH', '/me/teacher-profile', { acceptingBookings: true });
 const windows = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, startMinute: 6 * 60, endMinute: 23 * 60 }));
 await call(ustad, 'PUT', '/me/availability', { timezone: 'Asia/Karachi', windows });
-await call(ustad, 'POST', '/me/availability/exceptions', { kind: 'LEAVE', startsAt: pkt(20, 6), endsAt: pkt(21, 23), reason: 'Family event' }, 201);
+// Leave over booked classes must be confirmed (PRD §20): earlier runs leave classes in this window.
+await call(ustad, 'POST', '/me/availability/exceptions', { kind: 'LEAVE', startsAt: pkt(20, 6), endsAt: pkt(21, 23), reason: 'Family event', acknowledgeConflicts: true }, 201);
 const slots = (await call(null, 'GET', `/teachers/${teacherId}/availability?from=${pkt(2, 0)}&to=${pkt(3, 0)}&duration=30`)).json;
 console.log('    free slots', JSON.stringify(slots).slice(0, 160));
 
@@ -106,6 +113,9 @@ console.log('\n== Student books a single class with a coupon (request → accept
 const studentStart = pkt(2, singleHour, 30);
 const createBody = { teacherId, packageId: pkg('single-30').id, specialization: 'TAJWEED', level: 'INTERMEDIATE', timezone: 'Asia/Karachi', sessionStarts: [studentStart], couponCode: globalThis.coupon, message: 'Tajweed of Surah Al-Mulk' };
 await call(student, 'POST', '/bookings', { ...createBody, specialization: 'QAIDA' }, 400, idem());
+// A minor never books alone: their guardian books and pays for them (PRD §3).
+const minor = token('minor.test@quranclass.local', 'Test@12345');
+await call(minor, 'POST', '/bookings', { ...createBody, couponCode: undefined }, 403, idem());
 const key = idem();
 const request = (await call(student, 'POST', '/bookings', createBody, 201, key)).json;
 const replay = await call(student, 'POST', '/bookings', createBody, 201, key);
@@ -173,10 +183,13 @@ await call(parent, 'POST', `/classes/${sessionId}/join-token`, undefined, 404);
 await call(ustad, 'PUT', `/classes/${sessionId}/lesson`, { lessonType: 'SABAQ', surahNumber: 67, fromAyah: 1, toAyah: 10, page: 562, instructions: 'Focus on ghunnah and madd' });
 await call(student, 'GET', `/classes/${sessionId}/lesson`);
 const room = `session-${sessionId}`;
+// LiveKit participant SIDs are unique per connection (unique index on sid + type).
+const sidU = `PA_u${randomUUID().slice(0, 8)}`;
+const sidS = `PA_s${randomUUID().slice(0, 8)}`;
 const nowS = Math.floor(Date.now() / 1000);
 const startS = Number(sql(`select extract(epoch from starts_at)::bigint from class_sessions where id='${sessionId}'`));
-await webhook({ event: 'participant_joined', id: `EV_${randomUUID()}`, createdAt: String(startS + 30), room: { name: room }, participant: { sid: 'PA_u', identity: ustadMe.id, joinedAtMs: String((startS + 30) * 1000) } });
-await webhook({ event: 'participant_joined', id: `EV_${randomUUID()}`, createdAt: String(startS + 60), room: { name: room }, participant: { sid: 'PA_s', identity: studentMe.id, joinedAtMs: String((startS + 60) * 1000) } });
+await webhook({ event: 'participant_joined', id: `EV_${randomUUID()}`, createdAt: String(startS + 30), room: { name: room }, participant: { sid: sidU, identity: ustadMe.id, joinedAtMs: String((startS + 30) * 1000) } });
+await webhook({ event: 'participant_joined', id: `EV_${randomUUID()}`, createdAt: String(startS + 60), room: { name: room }, participant: { sid: sidS, identity: studentMe.id, joinedAtMs: String((startS + 60) * 1000) } });
 await waitFor('session IN_PROGRESS', async () => sql(`select status from class_sessions where id='${sessionId}'`) === 'IN_PROGRESS', 10_000);
 const live = (await call(admin, 'GET', '/admin/classes/live')).json;
 console.log('    live board', JSON.stringify(live).slice(0, 160));
@@ -188,8 +201,8 @@ await call(student, 'POST', `/classes/${sessionId}/quality`, { samples: [{ sampl
 // Move the class into the past; the left events close it.
 sql(`update class_sessions set starts_at = now() - interval '31 minutes', ends_at = now() - interval '1 minute' where id='${sessionId}'`);
 sql(`update connection_events set occurred_at = (select starts_at from class_sessions where id='${sessionId}') + interval '30 seconds' where session_id='${sessionId}'`);
-await webhook({ event: 'participant_left', id: `EV_${randomUUID()}`, createdAt: String(nowS - 60), room: { name: room }, participant: { sid: 'PA_s', identity: studentMe.id } });
-await webhook({ event: 'participant_left', id: `EV_${randomUUID()}`, createdAt: String(nowS - 60), room: { name: room }, participant: { sid: 'PA_u', identity: ustadMe.id } });
+await webhook({ event: 'participant_left', id: `EV_${randomUUID()}`, createdAt: String(nowS - 60), room: { name: room }, participant: { sid: sidS, identity: studentMe.id } });
+await webhook({ event: 'participant_left', id: `EV_${randomUUID()}`, createdAt: String(nowS - 60), room: { name: room }, participant: { sid: sidU, identity: ustadMe.id } });
 await waitFor('attendance finalized COMPLETED', async () => sql(`select status from class_sessions where id='${sessionId}'`) === 'COMPLETED', 60_000);
 console.log('    attendance', sql(`select overlap_seconds, interruptions, teacher_late_seconds, student_late_seconds from class_sessions where id='${sessionId}'`));
 await waitFor('earning recorded for the session', async () => sql(`select count(*) from teacher_earnings where session_id='${sessionId}'`) === '1', 30_000);
@@ -210,6 +223,8 @@ const payoutAccountId = sql(`select id from payout_accounts where teacher_id='${
 const available = summary.availableMinor ?? summary.available;
 sql(`update system_settings set value='1' where key='finance.minPayoutMinor'`);
 await call(admin, 'PUT', '/admin/settings/finance.minPayoutMinor', { value: 1 });
+// Dev fixture: one withdrawal per settlement cycle, so move earlier runs' payouts out of this cycle.
+sql(`update payouts set cycle_key = cycle_key || '-e2e' where teacher_id='${teacherId}' and cycle_key is not null and cycle_key not like '%-e2e'`);
 const payout = (await call(ustad, 'POST', '/withdrawals', { payoutAccountId, amountMinor: available }, 201, idem())).json;
 await call(admin, 'POST', `/admin/payouts/${payout.id}/approve`);
 await call(admin, 'POST', `/admin/payouts/${payout.id}/mark-paid`, { reference: 'IBFT-778899' });
@@ -249,9 +264,9 @@ console.log('    outbox pending', sql(`select count(*) from outbox_events where 
 console.log('\n== Reviews, certificates, reports, staff');
 await call(admin, 'PUT', '/admin/feature-flags/reviews', { enabled: true });
 await call(admin, 'PUT', '/admin/settings/reviews.minCompletedSessions', { value: 50 });
-await call(student, 'POST', `/bookings/${bookingId}/review`, { rating: 5, comment: 'Patient and precise.' }, 409);
+await call(student, 'POST', `/bookings/${bookingId}/review`, { rating: 5, teachingQuality: 5, quranKnowledge: 5, communication: 4, punctuality: 5, professionalism: 5, comment: 'Patient and precise.' }, 409);
 await call(admin, 'PUT', '/admin/settings/reviews.minCompletedSessions', { value: 1 });
-await call(student, 'POST', `/bookings/${bookingId}/review`, { rating: 5, comment: 'Patient and precise.' }, 201);
+await call(student, 'POST', `/bookings/${bookingId}/review`, { rating: 5, teachingQuality: 5, quranKnowledge: 5, communication: 4, punctuality: 5, professionalism: 5, comment: 'Patient and precise.' }, 201);
 await call(null, 'GET', `/teachers/${teacherId}/reviews`);
 await call(admin, 'PUT', '/admin/settings/reviews.minCompletedSessions', { value: 2 });
 const cert = (await call(ustad, 'POST', '/certificates', { studentId, kind: 'TAJWEED_COMPLETION', title: 'Tajweed Foundations' }, 201)).json;

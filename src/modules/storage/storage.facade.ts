@@ -10,11 +10,16 @@ import {
 import type { Env } from '../../config/env.js';
 import { FilePurpose, FileStatus, type FileObject } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service.js';
+import { UPLOAD_URL_TTL_SECONDS } from './domain/scan-policy.js';
 import { type AllowedContentType, checkUpload, matchesSignature } from './domain/upload-policy.js';
 import { ObjectStorage } from './infrastructure/object-storage.js';
 import type { CreateUploadBody, FileResponse, UploadTicket } from './storage.contracts.js';
 
-const UPLOAD_URL_TTL_SECONDS = 10 * 60;
+/**
+ * Short on purpose: the URL can be replayed until it expires, even after
+ * `complete`. S3 checks expiry when the PUT starts, so a slow upload that
+ * starts in time still finishes. The scan job rejects bytes that changed.
+ */
 
 /** Filters for listing the files of one purpose. */
 export interface FileListQuery {
@@ -51,6 +56,11 @@ export class StorageFacade {
     config: ConfigService<Env, true>,
   ) {
     this.skipScan = config.get('FILE_SCAN_MODE', { infer: true }) === 'skip';
+  }
+
+  /** Whether object storage answers (admin integrations page). */
+  pingStorage(): Promise<boolean> {
+    return this.storage.ping();
   }
 
   async createUpload(ownerId: string, body: CreateUploadBody): Promise<UploadTicket> {
@@ -206,6 +216,24 @@ export class StorageFacade {
       ttlSeconds,
       asAttachment ? (file.originalName ?? file.id) : undefined,
     );
+  }
+
+  /**
+   * Retention: deletes the stored bytes and marks the file DELETED. Returns
+   * false if it was already deleted. Records that point at the file keep the
+   * reference; downloads then answer "file-not-found".
+   */
+  async purge(fileId: string): Promise<boolean> {
+    const file = await this.prisma.fileObject.findUnique({ where: { id: fileId } });
+    if (!file || file.status === FileStatus.DELETED) {
+      return false;
+    }
+    await this.storage.delete(file.key);
+    await this.prisma.fileObject.update({
+      where: { id: file.id },
+      data: { status: FileStatus.DELETED },
+    });
+    return true;
   }
 
   private async ownedFile(fileId: string, ownerId: string): Promise<FileObject> {

@@ -19,6 +19,7 @@ import { TeachersFacade } from '../../teachers/index.js';
 import { generateStarts, sessionInterval } from '../domain/schedule.js';
 import { BookingRepository } from '../infrastructure/booking.repository.js';
 import { BookingLifecycle } from './lifecycle.service.js';
+import { BookingReservations } from './reservations.service.js';
 import { parseWeeklySlots } from './views.js';
 
 const HOUR_MS = 3_600_000;
@@ -54,6 +55,7 @@ export class RenewalService {
     private readonly teachers: TeachersFacade,
     private readonly settings: SettingsFacade,
     private readonly events: EventBus,
+    private readonly reservations: BookingReservations,
   ) {}
 
   async run(): Promise<number> {
@@ -124,8 +126,9 @@ export class RenewalService {
     const today = utcToZoned(now, booking.timezone).date;
     const fromDate = nextDay > today ? nextDay : today;
     const from = zonedToUtc(fromDate, 0, booking.timezone);
-    const blocked = await this.scheduling.blockedRanges(
+    const blocked = await this.scheduling.bookingBlockedRanges(
       booking.teacherId,
+      booking.studentId,
       from,
       new Date(from.getTime() + (SEARCH_DAYS + 1) * DAY_MS),
     );
@@ -179,6 +182,8 @@ export class RenewalService {
         priceMinor: latest.priceMinor,
         currency: latest.currency,
       });
+      // The held next-period times become real (tentative) sessions now.
+      await this.reservations.release(tx, booking.id);
       await this.classes.createSessions(tx, {
         bookingId: booking.id,
         periodId: period.id,
@@ -217,7 +222,10 @@ export class RenewalService {
     });
   }
 
-  /** Renewal cannot continue: the booking ends after its paid classes. */
+  /**
+   * Renewal cannot continue: the booking ends after its paid classes. Never
+   * silent (PRD §20): payer, learner and Ustad are told why and what next.
+   */
   private async stop(booking: Booking, reason: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       const stopped = await this.repository.updateBookingIfStatus(
@@ -230,7 +238,26 @@ export class RenewalService {
       if (!stopped) {
         return;
       }
-      await this.lifecycle.record(tx, null, 'booking.renewal_stopped', booking.id, { reason });
+      await this.reservations.release(tx, booking.id);
+      const remaining = await this.classes.upcomingSessionsBetween(
+        { bookingId: booking.id },
+        new Date(),
+        new Date(Date.now() + 366 * DAY_MS),
+        { tx },
+      );
+      const lastClassAt = remaining.at(-1)?.startsAt.toISOString() ?? null;
+      await this.lifecycle.record(tx, null, 'booking.renewal_stopped', booking.id, {
+        reason,
+        lastClassAt,
+      });
+      await this.events.publish(tx, 'booking.renewal_stopped', {
+        bookingId: booking.id,
+        payerId: booking.payerId,
+        teacherId: booking.teacherId,
+        studentId: booking.studentId,
+        reason,
+        lastClassAt,
+      });
       await this.lifecycle.maybeComplete(tx, booking.id);
     });
   }

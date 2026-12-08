@@ -39,6 +39,7 @@ import {
   type WeeklySlot,
 } from '../domain/schedule.js';
 import { BookingRepository } from '../infrastructure/booking.repository.js';
+import { AgreementTermsService } from './agreement-terms.service.js';
 import { BookingParties, requestNotFound } from './parties.js';
 import { PricingService } from './pricing.service.js';
 import { BookingViews, parseWeeklySlots } from './views.js';
@@ -80,6 +81,7 @@ export class RequestUseCases {
     private readonly settings: SettingsFacade,
     private readonly audit: AuditFacade,
     private readonly events: EventBus,
+    private readonly agreementTerms: AgreementTermsService,
   ) {}
 
   /** `POST /bookings`: a request to an Ustad with a price snapshot. */
@@ -93,10 +95,15 @@ export class RequestUseCases {
       );
     }
     const { learner, teacher, pkg, quote } = offer;
-    if (learner.guardianConsentStatus === 'PENDING') {
+    // Inactive or archived learners, minors without a confirmed guardian, and
+    // minors booking alone are refused (PRD §3, §5, §28).
+    await this.students.assertCanBook(actor, learner.id);
+    // The payer has a verified phone (PRD §28, AC-01); onboarding requires it too.
+    const payer = await this.identity.findUser(actor.userId);
+    if (!payer?.phoneVerifiedAt) {
       throw new InvalidStateError(
-        'guardian-consent-required',
-        "A guardian must confirm this learner's account before booking.",
+        'phone-not-verified',
+        'Verify your mobile number in Settings before booking.',
       );
     }
     if (learner.userId === teacher.userId) {
@@ -123,6 +130,7 @@ export class RequestUseCases {
       durationMinutes: quote.durationMinutes,
       timezone,
       teacherId: teacher.id,
+      studentId: learner.id,
       notBefore,
       now,
     });
@@ -258,7 +266,13 @@ export class RequestUseCases {
    * booking, its first period with held sessions, the invoice, and the
    * agreement snapshot with the Ustad's acceptance.
    */
-  async accept(actor: Actor, requestId: string, client: ClientMeta): Promise<BookingRequestView> {
+  async accept(
+    actor: Actor,
+    requestId: string,
+    client: ClientMeta,
+    /** The agreement version the Ustad read; acceptance fails if it changed since. */
+    expectedVersion?: string,
+  ): Promise<BookingRequestView> {
     const request = await this.load(requestId);
     const ustad = await this.parties.requireUstad(actor, request.teacherId);
     if (request.status !== 'PENDING') {
@@ -291,14 +305,20 @@ export class RequestUseCases {
     }
 
     const couponCode = await this.stillValidCoupon(request);
-    const [learners, contacts, version, noticeHours, graceMinutes, noShowPays] = await Promise.all([
+    const [learners, contacts, version, policy] = await Promise.all([
       this.students.findSummaries([request.studentId]),
       this.identity.findContacts([request.requestedById]),
       this.settings.get('legal.bookingAgreementVersion'),
-      this.settings.get('cancellation.noticeHours'),
-      this.settings.get('attendance.graceMinutes'),
-      this.settings.get('attendance.studentNoShowPaysTeacher'),
+      this.agreementTerms.currentPolicy(),
     ]);
+    if (expectedVersion !== undefined && expectedVersion !== version) {
+      throw new ConflictError(
+        'agreement-version-changed',
+        'The agreement changed since you read it. Review the new terms and accept again.',
+        { version },
+      );
+    }
+    const document = await this.agreementTerms.currentDocument(version);
     const learnerName = learners.get(request.studentId)?.fullName ?? 'Learner';
     const payerName = contacts.get(request.requestedById)?.fullName ?? 'Payer';
     const periodStartsOn = utcToZoned(first, request.timezone).date;
@@ -392,11 +412,8 @@ export class RequestUseCases {
           autoRenew: request.type === 'MONTHLY',
         },
         payment: { dueBy: hold },
-        policy: {
-          cancellationNoticeHours: noticeHours,
-          graceMinutes,
-          studentNoShowPaysTeacher: noShowPays,
-        },
+        policy,
+        document,
       });
       const agreement = await this.repository.createAgreement(tx, {
         bookingId: booking.id,
@@ -445,7 +462,7 @@ export class RequestUseCases {
   }
 
   /** Turns the request body into class start times for the first period. */
-  private async plan(
+  async plan(
     body: CreateBookingBody,
     context: {
       type: BookingRequest['type'];
@@ -454,6 +471,7 @@ export class RequestUseCases {
       durationMinutes: number;
       timezone: string;
       teacherId: string;
+      studentId: string;
       notBefore: Date;
       now: Date;
     },
@@ -481,6 +499,7 @@ export class RequestUseCases {
       }
       const starts = await this.periodStarts(
         context.teacherId,
+        context.studentId,
         body.weeklySlots,
         context.timezone,
         body.startDate,
@@ -523,6 +542,7 @@ export class RequestUseCases {
 
   private async periodStarts(
     teacherId: string,
+    studentId: string,
     weeklySlots: readonly WeeklySlot[],
     timezone: string,
     fromDate: string,
@@ -531,8 +551,10 @@ export class RequestUseCases {
     notBefore: Date,
   ): Promise<Date[]> {
     const from = zonedToUtc(fromDate, 0, timezone);
-    const blocked = await this.scheduling.blockedRanges(
+    // The Ustad's time off, holidays and the learner's own days off are skipped (PRD §8).
+    const blocked = await this.scheduling.bookingBlockedRanges(
       teacherId,
+      studentId,
       from,
       new Date(from.getTime() + (PERIOD_SEARCH_DAYS + 1) * DAY_MS),
     );
@@ -575,11 +597,13 @@ export class RequestUseCases {
         'Some class times are outside the Ustad’s availability.',
       );
     }
-    const [teacherBusy, studentBusy] = await Promise.all([
+    // Monthly learners' next-period times are held for them (PRD §8).
+    const [teacherBusy, studentBusy, reserved] = await Promise.all([
       this.classes.busyIntervals({ teacherId }, first.start, last.end),
       this.classes.busyIntervals({ studentId }, first.start, last.end),
+      this.scheduling.reservedIntervals({ teacherId, studentId }, first.start, last.end),
     ]);
-    const clash = firstClash(intervals, [...teacherBusy, ...studentBusy]);
+    const clash = firstClash(intervals, [...teacherBusy, ...studentBusy, ...reserved]);
     if (clash) {
       throw new ConflictError('slot-unavailable', 'A chosen class time is already taken.', {
         startsAt: clash.start.toISOString(),
@@ -588,7 +612,7 @@ export class RequestUseCases {
   }
 
   /** At acceptance: regenerate a monthly period from today; single classes must still be ahead. */
-  private async acceptedStarts(
+  async acceptedStarts(
     request: BookingRequest,
     weeklySlots: readonly WeeklySlot[],
     count: number,
@@ -600,6 +624,7 @@ export class RequestUseCases {
       const requested = toIsoDate(request.startDate);
       return this.periodStarts(
         request.teacherId,
+        request.studentId,
         weeklySlots,
         request.timezone,
         requested > today ? requested : today,

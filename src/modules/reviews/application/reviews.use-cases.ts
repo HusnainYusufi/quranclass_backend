@@ -17,14 +17,18 @@ import { IdentityFacade } from '../../identity/index.js';
 import { SettingsFacade } from '../../settings/index.js';
 import { StudentsFacade } from '../../students/index.js';
 import { TeachersFacade } from '../../teachers/index.js';
-import { firstName, ratingDelta } from '../domain/rating.js';
-import type {
-  AdminReviewQuery,
-  AdminReviewView,
-  CreateReviewBody,
-  OwnReviewView,
-  PublicReviewView,
-  UpdateReviewBody,
+import { average, dimensionAverages, firstName, ratingDelta } from '../domain/rating.js';
+import {
+  type AdminReviewQuery,
+  type AdminReviewView,
+  type CreateReviewBody,
+  type OwnReviewView,
+  type PublicReviewView,
+  REVIEW_DIMENSIONS,
+  type ReviewDimension,
+  type ReviewDimensionsView,
+  type ReviewSummaryView,
+  type UpdateReviewBody,
 } from '../reviews.contracts.js';
 
 type PageQuery = ReturnType<typeof pageQuerySchema.parse>;
@@ -58,6 +62,11 @@ export class ReviewsUseCases {
             teacherId: booking.teacherId,
             authorId: actor.userId,
             rating: body.rating,
+            teachingQuality: body.teachingQuality,
+            quranKnowledge: body.quranKnowledge,
+            communication: body.communication,
+            punctuality: body.punctuality,
+            professionalism: body.professionalism,
             comment: body.comment ?? null,
           },
         });
@@ -78,6 +87,8 @@ export class ReviewsUseCases {
   }
 
   async getOwn(actor: Actor, bookingId: string): Promise<OwnReviewView> {
+    // While reviews are off, a learner must not be offered a form that cannot submit.
+    await this.assertEnabled();
     return toOwnReview(await this.ownReview(actor, bookingId));
   }
 
@@ -87,6 +98,7 @@ export class ReviewsUseCases {
     const updated = await this.prisma.$transaction(async (tx) => {
       const after = await this.compareAndSet(tx, before, {
         ...(body.rating !== undefined ? { rating: body.rating } : {}),
+        ...pickDimensions(body),
         ...(body.comment !== undefined ? { comment: body.comment } : {}),
       });
       await this.applyDelta(tx, before.teacherId, before, after);
@@ -116,11 +128,60 @@ export class ReviewsUseCases {
       items: page.items.map((review) => ({
         id: review.id,
         rating: review.rating,
+        dimensions: dimensionsOf(review),
         comment: review.comment,
         authorFirstName: firstName(authors.get(review.authorId)?.fullName ?? ''),
         createdAt: review.createdAt.toISOString(),
       })),
       nextCursor: page.nextCursor,
+    };
+  }
+
+  /** Overall average, star distribution and per-dimension averages of published reviews. */
+  async summary(teacherId: string): Promise<ReviewSummaryView> {
+    await this.assertEnabled();
+    const [stars, dims] = await Promise.all([
+      this.prisma.review.groupBy({
+        by: ['rating'],
+        where: { teacherId, status: 'PUBLISHED' },
+        _count: { _all: true },
+      }),
+      this.prisma.review.aggregate({
+        where: { teacherId, status: 'PUBLISHED' },
+        _sum: {
+          teachingQuality: true,
+          quranKnowledge: true,
+          communication: true,
+          punctuality: true,
+          professionalism: true,
+        },
+        _count: {
+          teachingQuality: true,
+          quranKnowledge: true,
+          communication: true,
+          punctuality: true,
+          professionalism: true,
+        },
+      }),
+    ]);
+    const distribution = { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
+    let count = 0;
+    let sum = 0;
+    for (const row of stars) {
+      const key = String(row.rating) as keyof typeof distribution;
+      if (key in distribution) distribution[key] = row._count._all;
+      count += row._count._all;
+      sum += row.rating * row._count._all;
+    }
+    const rows = Object.fromEntries(
+      REVIEW_DIMENSIONS.map((key) => [key, { sum: dims._sum[key] ?? 0, count: dims._count[key] }]),
+    ) as Record<ReviewDimension, { sum: number; count: number }>;
+    return {
+      teacherId,
+      count,
+      average: average(sum, count),
+      distribution,
+      dimensions: dimensionAverages(rows),
     };
   }
 
@@ -234,7 +295,10 @@ export class ReviewsUseCases {
     tx: Tx,
     before: Review,
     data: Partial<
-      Pick<Review, 'rating' | 'comment' | 'status' | 'moderatedById' | 'moderationNote'>
+      Pick<
+        Review,
+        'rating' | 'comment' | 'status' | 'moderatedById' | 'moderationNote' | ReviewDimension
+      >
     >,
   ): Promise<Review> {
     const result = await tx.review.updateMany({
@@ -288,6 +352,7 @@ function toOwnReview(review: Review): OwnReviewView {
     bookingId: review.bookingId,
     teacherId: review.teacherId,
     rating: review.rating,
+    dimensions: dimensionsOf(review),
     comment: review.comment,
     status: review.status,
     createdAt: review.createdAt.toISOString(),
@@ -306,4 +371,24 @@ function toAdminReview(
     moderatedById: review.moderatedById,
     moderationNote: review.moderationNote,
   };
+}
+
+function dimensionsOf(review: Review): ReviewDimensionsView {
+  return {
+    teachingQuality: review.teachingQuality,
+    quranKnowledge: review.quranKnowledge,
+    communication: review.communication,
+    punctuality: review.punctuality,
+    professionalism: review.professionalism,
+  };
+}
+
+/** The dimensions an update sets, leaving the others alone. */
+function pickDimensions(body: UpdateReviewBody): Partial<Record<ReviewDimension, number>> {
+  const out: Partial<Record<ReviewDimension, number>> = {};
+  for (const key of REVIEW_DIMENSIONS) {
+    const value = body[key];
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }

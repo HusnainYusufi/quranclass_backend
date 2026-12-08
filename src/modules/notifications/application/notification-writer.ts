@@ -4,7 +4,11 @@ import type { Env } from '../../../config/env.js';
 import type { NotificationChannel, Prisma } from '../../../generated/prisma/client.js';
 import type { Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { IdentityFacade } from '../../identity/index.js';
-import { channelsFor, dedupeKey, portalUrl } from '../domain/delivery-policy.js';
+import { dedupeKey, planChannels, portalUrl } from '../domain/delivery-policy.js';
+import { applyOverrides } from '../domain/template-overrides.js';
+import { PushSender } from '../infrastructure/push-sender.js';
+import { WhatsAppSender } from '../infrastructure/whatsapp-sender.js';
+import { TemplateOverridesService } from './template-overrides.service.js';
 import { renderTemplate, type TemplateData } from '../domain/render.js';
 import { TEMPLATES, type TemplateKey } from '../domain/templates.js';
 
@@ -38,11 +42,23 @@ export class NotificationWriter {
   private readonly logger = new Logger(NotificationWriter.name);
   private readonly portalBase: string;
 
+  private readonly available: ReadonlySet<NotificationChannel>;
+
   constructor(
     private readonly identity: IdentityFacade,
+    private readonly overrides: TemplateOverridesService,
+    push: PushSender,
+    whatsapp: WhatsAppSender,
     config: ConfigService<Env, true>,
   ) {
     this.portalBase = config.get('PORTAL_URL', { infer: true });
+    this.available = new Set<NotificationChannel>([
+      'IN_APP',
+      'EMAIL',
+      'SMS',
+      ...(push.configured ? (['PUSH'] as const) : []),
+      ...(whatsapp.configured ? (['WHATSAPP'] as const) : []),
+    ]);
   }
 
   /** Returns how many users were notified for the first time. */
@@ -53,20 +69,33 @@ export class NotificationWriter {
     if (userIds.length === 0) {
       return 0;
     }
-    const template = TEMPLATES[input.template];
-    const [contacts, disabledRows] = await Promise.all([
+    const template = applyOverrides(
+      TEMPLATES[input.template],
+      await this.overrides.forTemplate(input.template),
+    );
+    const [contacts, preferenceRows, pushRows] = await Promise.all([
       this.identity.findContacts(userIds),
       tx.notificationPreference.findMany({
-        where: { userId: { in: userIds }, enabled: false },
-        select: { userId: true, channel: true },
+        where: { userId: { in: userIds } },
+        select: { userId: true, channel: true, enabled: true },
       }),
+      this.available.has('PUSH')
+        ? tx.pushSubscription.findMany({
+            where: { userId: { in: userIds } },
+            select: { userId: true },
+            distinct: ['userId'],
+          })
+        : Promise.resolve([]),
     ]);
     const disabled = new Map<string, Set<NotificationChannel>>();
-    for (const row of disabledRows) {
-      const set = disabled.get(row.userId) ?? new Set<NotificationChannel>();
+    const enabled = new Map<string, Set<NotificationChannel>>();
+    for (const row of preferenceRows) {
+      const target = row.enabled ? enabled : disabled;
+      const set = target.get(row.userId) ?? new Set<NotificationChannel>();
       set.add(row.channel);
-      disabled.set(row.userId, set);
+      target.set(row.userId, set);
     }
+    const withPush = new Set(pushRows.map((row) => row.userId));
 
     const planned = userIds.flatMap((userId) => {
       const contact = contacts.get(userId);
@@ -74,7 +103,12 @@ export class NotificationWriter {
         this.logger.warn({ userId, template: input.template }, 'Recipient not found');
         return [];
       }
-      const channels = channelsFor(template.channels, disabled.get(userId) ?? new Set());
+      const channels = planChannels(template.channels, {
+        disabled: disabled.get(userId) ?? new Set(),
+        enabled: enabled.get(userId) ?? new Set(),
+        hasPush: withPush.has(userId),
+        available: this.available,
+      });
       return channels.map((channel) => ({
         userId,
         channel,

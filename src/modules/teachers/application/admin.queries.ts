@@ -32,7 +32,16 @@ export class AdminQueries {
 
   async listApplications(query: ApplicationListQuery): Promise<Page<ApplicationSummary>> {
     // Drafts are private to the applicant until submitted.
-    const where = query.status ? { status: query.status } : { status: { not: 'DRAFT' as const } };
+    const status = query.status ? { status: query.status } : { status: { not: 'DRAFT' as const } };
+    const where = query.q
+      ? {
+          ...status,
+          OR: [
+            { displayName: { contains: query.q, mode: 'insensitive' as const } },
+            { userId: { in: await this.identity.findUserIdsMatching(query.q) } },
+          ],
+        }
+      : status;
     const rows = await this.applications.list(where, query.cursor, query.limit);
     const page = toPage(rows, query.limit);
     return { items: page.items.map(toApplicationSummary), nextCursor: page.nextCursor };
@@ -68,7 +77,15 @@ export class AdminQueries {
       query.limit,
     );
     const page = toPage(rows, query.limit);
-    return { items: page.items.map(toAdminInterviewView), nextCursor: page.nextCursor };
+    const names = await this.identity.findContacts(
+      page.items.map((interview) => interview.interviewerId),
+    );
+    return {
+      items: page.items.map((interview) =>
+        toAdminInterviewView(interview, names.get(interview.interviewerId)?.fullName ?? null),
+      ),
+      nextCursor: page.nextCursor,
+    };
   }
 
   /** Names, status and rank only, for pickers; applicants are left out. */

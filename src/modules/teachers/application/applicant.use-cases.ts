@@ -12,6 +12,10 @@ import { DocumentType, FilePurpose, type Prisma } from '../../../generated/prism
 import { FieldEncryption } from '../../../infrastructure/crypto/field-encryption.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
+import {
+  SecurityEvents,
+  SecurityEventType,
+} from '../../../infrastructure/security/security-events.js';
 import { AuditFacade } from '../../audit/index.js';
 import { IdentityFacade } from '../../identity/index.js';
 import { SettingsFacade } from '../../settings/index.js';
@@ -65,6 +69,7 @@ export class ApplicantUseCases {
     private readonly crypto: FieldEncryption,
     private readonly audit: AuditFacade,
     private readonly events: EventBus,
+    private readonly security: SecurityEvents,
   ) {}
 
   async start(actor: Actor, body: StartApplicationBody): Promise<ApplicationView> {
@@ -349,6 +354,12 @@ export class ApplicantUseCases {
       (await this.applications.cnicUsedElsewhere(application.cnicIndex, application.teacherId))
     ) {
       this.logger.warn({ applicationId: id }, 'CNIC already used on another application');
+      await this.security.record({
+        type: SecurityEventType.CnicDuplicate,
+        userId: actor.userId,
+        ipAddress: client.ipAddress,
+        metadata: { applicationId: id },
+      });
       throw new ConflictError('cnic-in-use', 'This CNIC is already registered. Contact support.');
     }
 

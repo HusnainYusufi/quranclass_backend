@@ -6,10 +6,11 @@ import type { Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
 import { ClassesFacade } from '../../classes/index.js';
 import { FinanceFacade } from '../../finance/index.js';
-import { SettingsFacade } from '../../settings/index.js';
 import { TeachersFacade } from '../../teachers/index.js';
 import { sessionShare } from '../domain/money.js';
 import { BookingRepository } from '../infrastructure/booking.repository.js';
+import { AgreementTermsService } from './agreement-terms.service.js';
+import { BookingReservations } from './reservations.service.js';
 
 /**
  * Booking state changes driven by other modules (ARCHITECTURE §5.4): payment,
@@ -25,9 +26,10 @@ export class BookingLifecycle {
     private readonly classes: ClassesFacade,
     private readonly finance: FinanceFacade,
     private readonly teachers: TeachersFacade,
-    private readonly settings: SettingsFacade,
     private readonly audit: AuditFacade,
     private readonly events: EventBus,
+    private readonly reservations: BookingReservations,
+    private readonly agreementTerms: AgreementTermsService,
   ) {}
 
   /**
@@ -55,9 +57,11 @@ export class BookingLifecycle {
     if (!confirmed) {
       return false;
     }
+    const lapsed = await this.creditLapsedClasses(tx, bookingId, first.id);
     const sessions = await this.classes.confirmPeriod(tx, first.id);
     await this.refreshActiveStudents(tx, booking.teacherId);
-    await this.record(tx, actorId, 'booking.confirmed', bookingId, { sessions });
+    const held = await this.reservations.refresh(tx, bookingId);
+    await this.record(tx, actorId, 'booking.confirmed', bookingId, { sessions, held, lapsed });
     await this.events.publish(tx, 'booking.confirmed', {
       bookingId,
       payerId: booking.payerId,
@@ -80,11 +84,23 @@ export class BookingLifecycle {
     }
     if (period.status === 'CANCELLED') {
       // The hold ran out or the booking was cancelled before the payment was verified.
+      // Finance refunds it or returns it as class credit from its unapplied queue.
       this.logger.warn({ bookingId, periodId, invoiceId: payload.invoiceId }, 'Paid after release');
       await this.record(tx, null, 'booking_period.paid_after_release', bookingId, {
         periodId,
         invoiceId: payload.invoiceId,
       });
+      const invoice = await this.finance.findInvoice(payload.invoiceId, tx);
+      if (invoice) {
+        await this.events.publish(tx, 'payment.paid_after_release', {
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number,
+          bookingId,
+          periodId,
+          payerId: invoice.payerId,
+          amountMinor: invoice.totalMinor,
+        });
+      }
       return;
     }
     await this.repository.updatePeriodIfStatus(tx, periodId, ['PENDING_PAYMENT'], 'PAID');
@@ -96,13 +112,58 @@ export class BookingLifecycle {
       holdExpiresAt: null,
     });
     if (renewed) {
+      const lapsed = await this.creditLapsedClasses(tx, bookingId, periodId);
       const sessions = await this.classes.confirmPeriod(tx, periodId);
+      const held = await this.reservations.refresh(tx, bookingId);
       await this.record(tx, null, 'booking.renewed', bookingId, {
         periodId,
         sequence: period.sequence,
         sessions,
+        held,
+        lapsed,
       });
     }
+  }
+
+  /**
+   * Classes whose time passed while the payment waited for verification
+   * cannot be taught: they are cancelled and their paid share returns to the
+   * payer as class credit (PRD §9 verification SLA).
+   */
+  private async creditLapsedClasses(tx: Tx, bookingId: string, periodId: string): Promise<number> {
+    const lapsed = await this.classes.cancelLapsedTentative(
+      tx,
+      periodId,
+      new Date(),
+      'The payment was verified after the class time',
+    );
+    if (lapsed === 0) {
+      return 0;
+    }
+    const [period, invoice] = await Promise.all([
+      this.repository.findPeriod(periodId, tx),
+      this.finance.findInvoiceForPeriod(periodId, tx),
+    ]);
+    if (period && invoice) {
+      const returnable = invoice.totalMinor - invoice.refundedMinor - invoice.creditReturnedMinor;
+      const amount = Math.min(
+        sessionShare(invoice.totalMinor, period.sessionCount) * lapsed,
+        returnable,
+      );
+      if (amount > 0) {
+        await this.finance.issueCredit(tx, {
+          payerId: invoice.payerId,
+          amountMinor: amount,
+          kind: 'LATE_VERIFICATION',
+          referenceKey: `late-verification/${periodId}`,
+          invoiceId: invoice.id,
+          note: `${lapsed} class(es) passed before the payment was verified`,
+          createdById: null,
+        });
+      }
+    }
+    await this.record(tx, null, 'booking_period.classes_lapsed', bookingId, { periodId, lapsed });
+    return lapsed;
   }
 
   /** A class was taught: the Ustad earns the class's share of its period. */
@@ -112,11 +173,14 @@ export class BookingLifecycle {
     await this.maybeComplete(tx, payload.bookingId);
   }
 
-  /** A missed class: a learner no-show still pays the Ustad when the policy says so. */
+  /**
+   * A missed class: a learner no-show still pays the Ustad when the booking's
+   * accepted agreement says so (PRD §20), not whatever the setting is today.
+   */
   async onSessionMissed(payload: EventPayload<'session.missed'>, tx: Tx): Promise<void> {
     if (
       payload.status === 'STUDENT_NO_SHOW' &&
-      (await this.settings.get('attendance.studentNoShowPaysTeacher'))
+      (await this.agreementTerms.forBooking(payload.bookingId, tx)).studentNoShowPaysTeacher
     ) {
       const session = await this.classes.getSession(payload.sessionId, tx);
       await this.earn(tx, payload.sessionId, payload.bookingId, session?.periodId ?? null);
@@ -125,6 +189,42 @@ export class BookingLifecycle {
     if (payload.status === 'STUDENT_NO_SHOW') {
       await this.maybeComplete(tx, payload.bookingId);
     }
+  }
+
+  /**
+   * A cancelled class. When staff resolved it with credit (for example the
+   * Ustad was absent), its paid share returns to the payer as class credit.
+   */
+  async onSessionCancelled(payload: EventPayload<'session.cancelled'>, tx: Tx): Promise<void> {
+    if (payload.creditLearner) {
+      const session = await this.classes.getSession(payload.sessionId, tx);
+      const period = session?.periodId
+        ? await this.repository.findPeriod(session.periodId, tx)
+        : await this.repository.latestPaidPeriod(payload.bookingId, tx);
+      const invoice = period ? await this.finance.findInvoiceForPeriod(period.id, tx) : null;
+      if (period && invoice) {
+        const returnable = invoice.totalMinor - invoice.refundedMinor - invoice.creditReturnedMinor;
+        const amount = Math.min(sessionShare(invoice.totalMinor, period.sessionCount), returnable);
+        if (amount > 0) {
+          await this.finance.issueCredit(tx, {
+            payerId: invoice.payerId,
+            amountMinor: amount,
+            kind: 'SESSION_NOT_DELIVERED',
+            referenceKey: `session/${payload.sessionId}`,
+            invoiceId: invoice.id,
+            sessionId: payload.sessionId,
+            note: `Class not delivered: ${payload.reason}`,
+            createdById: null,
+          });
+        }
+      } else {
+        this.logger.warn(
+          { sessionId: payload.sessionId },
+          'No paid invoice to credit the class from',
+        );
+      }
+    }
+    await this.maybeComplete(tx, payload.bookingId);
   }
 
   /**

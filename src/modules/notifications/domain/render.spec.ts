@@ -78,4 +78,11 @@ describe('notification rendering', () => {
     expect(sms.length).toBeLessThanOrEqual(320);
     expect(sms.startsWith('Quran Class: T.')).toBe(true);
   });
+
+  it('keeps the settings footer out of invitations to people without an account', () => {
+    const invite = buildEmail({ title: 'T', body: 'B' }, null, 'en', 'invitation');
+    expect(invite.text).not.toMatch(/settings/i);
+    expect(invite.text).toContain('guardian');
+    expect(buildEmail({ title: 'T', body: 'B' }, null, 'en').text).toMatch(/account settings/);
+  });
 });

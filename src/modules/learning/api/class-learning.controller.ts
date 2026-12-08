@@ -15,6 +15,8 @@ import {
   assessmentBodySchema,
   type AssessmentCorrectionBody,
   assessmentCorrectionSchema,
+  assessmentRevisionListSchema,
+  type AssessmentRevisionView,
   assessmentSchema,
   type AssessmentView,
   classLessonSchema,
@@ -63,6 +65,16 @@ export class ClassLearningController {
     @Param('id', { schema: id }) sessionId: string,
   ): Promise<AssessmentView> {
     return this.assessments.get(actor, sessionId);
+  }
+
+  /** The audited corrections, newest first (the Ustad and staff). */
+  @Get(':id/assessment/revisions')
+  @ApiZodResponse(200, assessmentRevisionListSchema)
+  revisions(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+  ): Promise<{ items: AssessmentRevisionView[] }> {
+    return this.assessments.revisions(actor, sessionId);
   }
 
   /** Save a draft. */

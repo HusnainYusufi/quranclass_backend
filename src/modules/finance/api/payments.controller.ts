@@ -15,6 +15,8 @@ import { PaymentsUseCases } from '../application/payments.use-cases.js';
 import {
   adminPaymentDetailSchema,
   type AdminPaymentDetailView,
+  type AdminPaymentListQuery,
+  adminPaymentListQuerySchema,
   adminPaymentPageSchema,
   type AdminPaymentView,
   type PaymentListQuery,
@@ -73,7 +75,7 @@ export class AdminPaymentsController {
   @Get()
   @ApiZodResponse(200, adminPaymentPageSchema)
   list(
-    @Query({ schema: paymentListQuerySchema }) query: PaymentListQuery,
+    @Query({ schema: adminPaymentListQuerySchema }) query: AdminPaymentListQuery,
   ): Promise<Page<AdminPaymentView>> {
     return this.payments.listAdmin(query);
   }

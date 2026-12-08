@@ -1,0 +1,17 @@
+# Backup schedule for the db VPS (docs/ops/backup-and-restore.md).
+# Install: sudo cp deploy/postgres/backup.cron /etc/cron.d/quranclass-backup
+# Times are UTC (Pakistan is UTC+5): 21:15 UTC = 02:15 PKT, outside class hours.
+# WAL is archived continuously by PostgreSQL itself (archive_command), so data
+# loss is bounded by archive_timeout (60 s), not by this schedule.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Full backup every Sunday night, differential on the other nights.
+15 21 * * 0   root  /opt/quranclass/scripts/ops/backup-postgres.sh full >>/var/log/quranclass-backup.log 2>&1
+15 21 * * 1-6 root  /opt/quranclass/scripts/ops/backup-postgres.sh diff >>/var/log/quranclass-backup.log 2>&1
+# Incremental every 6 hours keeps the WAL to replay (and so the restore time) short.
+45 3,9,15 * * * root /opt/quranclass/scripts/ops/backup-postgres.sh incr >>/var/log/quranclass-backup.log 2>&1
+# Encrypted logical dumps of both databases, for single-table recovery and the Keycloak realm.
+30 22 * * *   root  /opt/quranclass/scripts/ops/logical-dump.sh >>/var/log/quranclass-backup.log 2>&1
+# Restore drill on the first Sunday of each month (results in the log; record them, see the DR guide).
+0 4 1-7 * 0   root  /opt/quranclass/scripts/ops/restore-drill.sh >>/var/log/quranclass-restore-drill.log 2>&1

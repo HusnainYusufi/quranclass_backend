@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { AccountType, Gender, PreferredLanguage } from '../../generated/prisma/enums.js';
+import { patchOf } from '../../common/http/patch-schema.js';
+import { timeZoneSchema } from '../../common/time/timezone.js';
+import {
+  AccountType,
+  ConsentType,
+  Gender,
+  PreferredLanguage,
+} from '../../generated/prisma/enums.js';
 
 export const meSchema = z.object({
   id: z.uuid(),
@@ -23,6 +30,13 @@ export const meSchema = z.object({
    * through GET /me/children instead.
    */
   studentProfileId: z.uuid().nullable(),
+  /** A short-lived link to the profile photo, or null. */
+  avatarUrl: z.url().nullable(),
+  /**
+   * For a minor who signed up themself: whether their guardian confirmed
+   * (PRD §5). Null for everyone without an own learner profile.
+   */
+  guardianConsent: z.enum(['NOT_REQUIRED', 'PENDING', 'GRANTED', 'DECLINED']).nullable(),
 });
 
 export type MeResponse = z.infer<typeof meSchema>;
@@ -52,3 +66,57 @@ export const countrySchema = z
 export function isoDate(date: Date | null): string | null {
   return date ? date.toISOString().slice(0, 10) : null;
 }
+
+/**
+ * `PATCH /me`: details a person keeps up to date themself. The date of birth
+ * decides guardian rules, so only support can correct it; email and password
+ * live in the Keycloak account console; the phone changes through verification.
+ */
+export const updateProfileSchema = patchOf(
+  z.object({
+    fullName: z.string().trim().min(2).max(120),
+    city: z.string().trim().min(1).max(120).nullable(),
+    country: countrySchema,
+    gender: z.enum(Gender).nullable(),
+    preferredLanguage: z.enum(PreferredLanguage),
+    timezone: timeZoneSchema,
+    /** An AVATAR upload of the caller's, or null to remove the photo. */
+    avatarFileId: z.uuid().nullable(),
+  }),
+).refine((body) => Object.keys(body).length > 0, 'Change at least one field.');
+
+export type UpdateProfileBody = z.infer<typeof updateProfileSchema>;
+
+/** Consents a person can accept again from Settings. */
+export const ACCEPTABLE_CONSENTS = ['TERMS', 'PRIVACY', 'CLASS_MONITORING'] as const;
+
+export const consentItemSchema = z.object({
+  id: z.uuid(),
+  type: z.enum(ConsentType),
+  version: z.string(),
+  subjectUserId: z.uuid(),
+  subjectName: z.string(),
+  /** The consent is about the caller (not a child they consented for). */
+  aboutMe: z.boolean(),
+  grantedByMe: z.boolean(),
+  createdAt: z.iso.datetime(),
+  revokedAt: z.iso.datetime().nullable(),
+  /** The version is the one in force now. */
+  current: z.boolean(),
+  /** The caller may withdraw it here (other consents end by closing the account). */
+  withdrawable: z.boolean(),
+});
+
+export const consentOverviewSchema = z.object({
+  items: z.array(consentItemSchema),
+  /** Policies the caller has not accepted in their current version. */
+  required: z.array(z.object({ type: z.enum(ACCEPTABLE_CONSENTS), version: z.string() })),
+});
+
+export type ConsentOverview = z.infer<typeof consentOverviewSchema>;
+
+export const acceptConsentsSchema = z.strictObject({
+  types: z.array(z.enum(ACCEPTABLE_CONSENTS)).min(1).max(ACCEPTABLE_CONSENTS.length),
+});
+
+export type AcceptConsentsBody = z.infer<typeof acceptConsentsSchema>;

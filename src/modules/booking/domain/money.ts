@@ -15,10 +15,17 @@ export function sessionShare(totalMinor: number, sessionCount: number): number {
 export interface PaidPeriod {
   readonly invoiceId: string;
   readonly totalMinor: number;
+  /** Already returned to the payer: cash refunds plus value returned as credit. */
   readonly refundedMinor: number;
   readonly sessionCount: number;
   /** Newer periods are refunded first. */
   readonly sequence: number;
+  /**
+   * Cash that can still go back for this invoice: the part paid in cash
+   * (not with class credit) minus cash refunds and pending refunds. Defaults
+   * to the whole remaining balance.
+   */
+  readonly cashRoomMinor?: number;
 }
 
 /** Money still refundable across the booking's paid invoices. */
@@ -69,6 +76,97 @@ export function allocateRefund(
     }
   }
   return allocations;
+}
+
+export interface ReturnAllocation {
+  readonly refunds: RefundAllocation[];
+  readonly credits: RefundAllocation[];
+}
+
+/**
+ * Splits a cash refund and a class-credit return over invoices, newest
+ * period first. Cash never exceeds an invoice's cash room; credit uses what
+ * is left of each invoice's balance after the cash.
+ */
+export function allocateReturns(
+  refundMinor: number,
+  creditMinor: number,
+  periods: readonly PaidPeriod[],
+): ReturnAllocation {
+  const ordered = [...periods].sort((a, b) => b.sequence - a.sequence);
+  const left = new Map(
+    ordered.map((period) => [
+      period.invoiceId,
+      Math.max(0, period.totalMinor - period.refundedMinor),
+    ]),
+  );
+  const refunds: RefundAllocation[] = [];
+  let cash = refundMinor;
+  for (const period of ordered) {
+    if (cash <= 0) {
+      break;
+    }
+    const balance = left.get(period.invoiceId) ?? 0;
+    const room = Math.min(balance, Math.max(0, period.cashRoomMinor ?? balance));
+    const amount = Math.min(cash, room);
+    if (amount > 0) {
+      refunds.push({ invoiceId: period.invoiceId, amountMinor: amount });
+      left.set(period.invoiceId, balance - amount);
+      cash -= amount;
+    }
+  }
+  if (cash > 0) {
+    throw new RangeError('The cash refund is more than was paid in cash.');
+  }
+  const credits: RefundAllocation[] = [];
+  let credit = creditMinor;
+  for (const period of ordered) {
+    if (credit <= 0) {
+      break;
+    }
+    const balance = left.get(period.invoiceId) ?? 0;
+    const amount = Math.min(credit, balance);
+    if (amount > 0) {
+      credits.push({ invoiceId: period.invoiceId, amountMinor: amount });
+      left.set(period.invoiceId, balance - amount);
+      credit -= amount;
+    }
+  }
+  if (credit > 0) {
+    throw new RangeError('The return is more than was paid.');
+  }
+  return { refunds, credits };
+}
+
+/** Cash that can still be refunded across the booking's paid invoices. */
+export function cashRefundableBalance(periods: readonly PaidPeriod[]): number {
+  return periods.reduce((sum, period) => {
+    const balance = Math.max(0, period.totalMinor - period.refundedMinor);
+    return sum + Math.min(balance, Math.max(0, period.cashRoomMinor ?? balance));
+  }, 0);
+}
+
+/**
+ * The cancellation fee (`cancellation.feeBasisPoints`, PRD §20): a share of
+ * the refund kept when the learner side cancels for a reason on their side.
+ * Never when the Ustad asked or the reason is the Ustad's or the platform's.
+ */
+export function cancellationFee(
+  refundMinor: number,
+  feeBasisPoints: number,
+  reason: CancellationReason,
+  requestedByUstad: boolean,
+): number {
+  if (
+    refundMinor <= 0 ||
+    feeBasisPoints <= 0 ||
+    requestedByUstad ||
+    NO_NOTICE_REASONS.has(reason)
+  ) {
+    return 0;
+  }
+  const bp = Math.min(10_000, Math.max(0, Math.floor(feeBasisPoints)));
+  return Math.floor((refundMinor * bp + 5_000) / 10_000);
 }
 
 /** Reasons where the learner is not at fault: no notice period applies. */

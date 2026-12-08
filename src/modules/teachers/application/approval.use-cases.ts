@@ -175,17 +175,26 @@ export class ApprovalUseCases {
     return toAdminTeacher(await this.reload(teacherId));
   }
 
+  /**
+   * Suspend, reinstate or deactivate (PRD §6, §17, §20). SUSPENDED and
+   * DEACTIVATED take effect at once through teacher.status_changed: joins are
+   * refused, future classes are cancelled, pending requests are declined and
+   * families and staff are told. `safeguarding` marks an emergency suspension
+   * pending a child-safety investigation.
+   */
   async changeStatus(
     actor: Actor,
     teacherId: string,
     action: TeacherAction,
     reason?: string,
+    options: { safeguarding?: boolean } = {},
   ): Promise<AdminTeacherView> {
     const teacher = await this.teachers.findById(teacherId);
     if (!teacher) {
       throw teacherNotFound();
     }
     const to = planTeacherTransition(teacher.status, action, teacher.agreementAcceptedAt !== null);
+    const safeguarding = options.safeguarding === true;
     await this.prisma.$transaction(async (tx) => {
       await this.mustTransition(
         teacher,
@@ -195,11 +204,20 @@ export class ApprovalUseCases {
       );
       await this.record(
         actor,
-        `teacher.${action}d`,
+        safeguarding ? 'teacher.safeguarding_suspended' : `teacher.${action}d`,
         teacherId,
         tx,
-        reason ? { reason } : undefined,
+        reason ? { reason, from: teacher.status } : { from: teacher.status },
       );
+      await this.events.publish(tx, 'teacher.status_changed', {
+        teacherId,
+        userId: teacher.userId,
+        from: teacher.status,
+        to: to as Exclude<TeacherStatus, 'APPLICANT'>,
+        reason: reason ?? null,
+        safeguarding,
+        actorId: actor.userId,
+      });
     });
     return toAdminTeacher(await this.reload(teacherId));
   }

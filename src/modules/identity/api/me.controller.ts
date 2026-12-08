@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -10,8 +10,15 @@ import {
   type PhoneVerificationStarted,
   StartPhoneVerificationUseCase,
 } from '../application/phone-verification.use-cases.js';
+import { ProfileUseCases } from '../application/profile.use-cases.js';
 import { IdentityFacade } from '../identity.facade.js';
-import { type MeResponse, meSchema, phoneSchema } from '../identity.contracts.js';
+import {
+  type MeResponse,
+  meSchema,
+  phoneSchema,
+  type UpdateProfileBody,
+  updateProfileSchema,
+} from '../identity.contracts.js';
 
 const startSchema = z.strictObject({ phone: phoneSchema });
 const confirmSchema = z.strictObject({
@@ -27,12 +34,23 @@ export class MeController {
     private readonly identity: IdentityFacade,
     private readonly startPhone: StartPhoneVerificationUseCase,
     private readonly confirmPhone: ConfirmPhoneVerificationUseCase,
+    private readonly profile: ProfileUseCases,
   ) {}
 
   @Get()
   @ApiZodResponse(200, meSchema)
   get(@CurrentActor() actor: Actor): Promise<MeResponse> {
     return this.identity.getMe(actor.userId);
+  }
+
+  /** Name, place, language, time zone and photo. Email and password live in Keycloak. */
+  @Patch()
+  @ApiZodResponse(200, meSchema)
+  update(
+    @CurrentActor() actor: Actor,
+    @Body({ schema: updateProfileSchema }) body: UpdateProfileBody,
+  ): Promise<MeResponse> {
+    return this.profile.update(actor, body);
   }
 
   /** Sends a 6-digit code by SMS. */

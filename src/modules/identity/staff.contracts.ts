@@ -145,6 +145,11 @@ export const adminUserDetailSchema = adminUserSchema.extend({
   /** Every linked learner profile: own first, then guarded. */
   studentProfileIds: z.array(z.uuid()),
   teacherProfileId: z.uuid().nullable(),
+  /** Why the account is suspended or deactivated; null while active. */
+  statusReason: z.string().nullable(),
+  statusChangedAt: z.iso.datetime().nullable(),
+  /** For a learner minor: whether their guardian confirmed. */
+  guardianConsent: z.enum(['NOT_REQUIRED', 'PENDING', 'GRANTED', 'DECLINED']).nullable(),
 });
 export type AdminUserDetailView = z.infer<typeof adminUserDetailSchema>;
 

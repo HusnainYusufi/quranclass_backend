@@ -3,7 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Permission } from '../../../common/auth/permissions.js';
 import type { Actor } from '../../../common/auth/principal.js';
-import { ConflictError, NotFoundError } from '../../../common/errors/domain-error.js';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotFoundError,
+} from '../../../common/errors/domain-error.js';
+import { IdentityFacade } from '../../identity/index.js';
+import { examKindFor } from '../domain/hifz-exam.js';
 import { type Page, toPage } from '../../../common/http/pagination.js';
 import type { Env } from '../../../config/env.js';
 import type { Certificate, Prisma } from '../../../generated/prisma/client.js';
@@ -54,6 +60,7 @@ export class CertificateUseCases {
     private readonly numbers: NumberSequences,
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
+    private readonly identity: IdentityFacade,
     config: ConfigService<Env, true>,
   ) {
     this.portalUrl = config.get('PORTAL_URL', { infer: true });
@@ -71,6 +78,7 @@ export class CertificateUseCases {
     if (!students.has(body.studentId)) {
       throw new NotFoundError('student-not-found', 'The learner does not exist.');
     }
+    await this.checkHifzExam(body.kind, body.studentId, body.hifzExamId ?? null);
     for (let attempt = 1; ; attempt += 1) {
       try {
         const id = await this.prisma.$transaction(async (tx) => {
@@ -82,6 +90,7 @@ export class CertificateUseCases {
               teacherId,
               kind: body.kind,
               title: body.title,
+              hifzExamId: body.hifzExamId ?? null,
               ...(body.details ? { details: body.details } : {}),
               requestedById: actor.userId,
             },
@@ -105,11 +114,25 @@ export class CertificateUseCases {
   async approve(actor: Actor, id: string, body: ApproveCertificateBody): Promise<CertificateView> {
     const certificate = await this.load(id);
     const to = planCertificateTransition(certificate.status, 'approve');
+    const exam = certificate.hifzExamId
+      ? await this.prisma.hifzExam.findUnique({ where: { id: certificate.hifzExamId } })
+      : null;
+    const hasPassedExam =
+      !!exam &&
+      exam.status === 'PASSED' &&
+      exam.studentId === certificate.studentId &&
+      exam.kind === examKindFor(certificate.kind);
+    const academicAssessment =
+      body.academicAssessment ??
+      (hasPassedExam && exam
+        ? `Hifz exam passed (Juz ${exam.juz.join(', ')}), ${exam.decidedAt?.toISOString().slice(0, 10) ?? ''}`.trim()
+        : undefined);
     assertApprovable({
       kind: certificate.kind,
       requestedById: certificate.requestedById,
       approverId: actor.userId,
-      academicAssessment: body.academicAssessment,
+      academicAssessment,
+      hasPassedExam,
     });
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
@@ -118,8 +141,8 @@ export class CertificateUseCases {
         approvedById: actor.userId,
         approvedAt: now,
         issuedAt: now,
-        ...(body.academicAssessment
-          ? { details: { ...detailsOf(certificate), academicAssessment: body.academicAssessment } }
+        ...(academicAssessment
+          ? { details: { ...detailsOf(certificate), academicAssessment } }
           : {}),
       });
       await this.record(actor, 'certificate.issued', id, tx, { kind: certificate.kind });
@@ -178,16 +201,17 @@ export class CertificateUseCases {
     if (!certificate || (certificate.status !== 'ISSUED' && certificate.status !== 'REVOKED')) {
       throw certificateNotFound();
     }
-    const { studentName, teacherName } = await this.names(certificate);
+    const [view] = await this.views([certificate]);
     return {
       number: certificate.number,
-      studentName,
-      teacherName,
+      studentName: view?.studentName ?? '',
+      teacherName: view?.teacherName ?? null,
       kind: certificate.kind,
       title: certificate.title,
       status: certificate.status,
       issuedAt: certificate.issuedAt,
       revokedAt: certificate.revokedAt,
+      approvedByName: view?.approvedByName ?? null,
     };
   }
 
@@ -264,11 +288,15 @@ export class CertificateUseCases {
   }
 
   private async views(certificates: readonly Certificate[]): Promise<CertificateView[]> {
-    const [students, teachers] = await Promise.all([
+    const approverIds = certificates
+      .map((c) => c.approvedById)
+      .filter((id): id is string => id !== null);
+    const [students, teachers, approvers] = await Promise.all([
       this.students.findSummaries(certificates.map((c) => c.studentId)),
       this.teachers.findSummaries(
         certificates.map((c) => c.teacherId).filter((id): id is string => id !== null),
       ),
+      approverIds.length ? this.identity.findContacts(approverIds) : Promise.resolve(new Map()),
     ]);
     return certificates.map((certificate) =>
       toCertificateView(
@@ -278,15 +306,41 @@ export class CertificateUseCases {
           teacherName: certificate.teacherId
             ? (teachers.get(certificate.teacherId)?.displayName ?? null)
             : null,
+          approvedByName: certificate.approvedById
+            ? ((approvers.get(certificate.approvedById) as { fullName?: string } | undefined)
+                ?.fullName ?? null)
+            : null,
         },
         this.portalUrl,
       ),
     );
   }
 
-  private async names(certificate: Certificate) {
-    const [view] = await this.views([certificate]);
-    return { studentName: view?.studentName ?? '', teacherName: view?.teacherName ?? null };
+  /** Hifz certificates rest on a passed Hifz exam of the same learner and kind. */
+  private async checkHifzExam(
+    kind: RequestCertificateBody['kind'],
+    studentId: string,
+    hifzExamId: string | null,
+  ): Promise<void> {
+    const needed = examKindFor(kind);
+    if (!needed) {
+      if (hifzExamId) {
+        throw new InvalidInputError(
+          'hifz-exam-not-applicable',
+          'Only Hifz certificates link a Hifz exam.',
+        );
+      }
+      return;
+    }
+    const exam = hifzExamId
+      ? await this.prisma.hifzExam.findUnique({ where: { id: hifzExamId } })
+      : null;
+    if (!exam || exam.studentId !== studentId || exam.kind !== needed || exam.status !== 'PASSED') {
+      throw new InvalidInputError(
+        'hifz-exam-required',
+        'A Hifz certificate needs a passed Hifz completion exam of this learner.',
+      );
+    }
   }
 
   private record(

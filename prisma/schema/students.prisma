@@ -11,10 +11,12 @@ model StudentProfile {
   genderPreference      GenderPreference      @default(ANY) @map("gender_preference")
   /// Minors need a guardian's consent before booking (PRD §5, §28).
   guardianConsentStatus GuardianConsentStatus @default(NOT_REQUIRED) @map("guardian_consent_status")
+  /// Set when a parent archives a child profile: no new bookings or classes; history stays.
+  archivedAt            DateTime?             @map("archived_at") @db.Timestamptz(3)
   createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   guardians       GuardianStudent[]
   bookingRequests BookingRequest[]
   bookings        Booking[]
@@ -23,6 +25,13 @@ model StudentProfile {
   assessments     Assessment[]
   progress        ProgressRecord[]
   certificates    Certificate[]
+  skills          SkillRecord[]
+  revisionTracks  RevisionTrack[]
+  placements      PlacementAssessment[]
+  hifzExams       HifzExam[]
+  bookmarks       QuranBookmark[]
+  timeOff         LearnerTimeOff[]
+  consentRequests GuardianConsentRequest[]
 
   @@map("student_profiles")
 }
@@ -44,6 +53,8 @@ enum GuardianConsentStatus {
   NOT_REQUIRED
   PENDING
   GRANTED
+  /// The named guardian declined; the learner may name another guardian.
+  DECLINED
 }
 
 /// A parent or guardian. A guardian named by a minor during sign-up may not
@@ -59,8 +70,9 @@ model GuardianProfile {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user     User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
-  students GuardianStudent[]
+  user            User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  students        GuardianStudent[]
+  consentRequests GuardianConsentRequest[]
 
   @@index([email])
   @@map("guardian_profiles")
@@ -90,4 +102,41 @@ enum GuardianRelation {
   GRANDPARENT
   GUARDIAN
   OTHER
+}
+
+/// A request to the guardian a minor named at sign-up to confirm the account
+/// (PRD §5, §28). The guardian answers from a signed, expiring link sent by
+/// email and SMS, or in the portal when signed in with the named email.
+/// Confirming links the guardian's own account, which then books and pays.
+/// A partial unique index (migration) allows one PENDING request per learner.
+model GuardianConsentRequest {
+  id          String                       @id @default(uuid(7)) @db.Uuid
+  studentId   String                       @map("student_id") @db.Uuid
+  /// The guardian contact the minor named (a profile without a login).
+  guardianId  String                       @map("guardian_id") @db.Uuid
+  status      GuardianConsentRequestStatus @default(PENDING)
+  /// The link stops working after this; the learner can send a new one.
+  expiresAt   DateTime                     @map("expires_at") @db.Timestamptz(3)
+  sentCount   Int                          @default(0) @map("sent_count") @db.SmallInt
+  lastSentAt  DateTime?                    @map("last_sent_at") @db.Timestamptz(3)
+  decidedAt   DateTime?                    @map("decided_at") @db.Timestamptz(3)
+  /// The signed-in user who confirmed; null for a decline from the emailed link.
+  decidedById String?                      @map("decided_by_id") @db.Uuid
+  createdAt   DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student  StudentProfile  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  guardian GuardianProfile @relation(fields: [guardianId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, createdAt])
+  @@index([guardianId])
+  @@map("guardian_consent_requests")
+}
+
+enum GuardianConsentRequestStatus {
+  PENDING
+  CONFIRMED
+  DECLINED
+  /// Replaced by a newer request, for example after the learner changed guardian.
+  SUPERSEDED
 }

@@ -36,9 +36,30 @@ model AuditLog {
   userAgent  String?  @map("user_agent")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  chainLink AuditChainLink?
+
   @@index([entityType, entityId])
   @@index([actorId, createdAt])
   @@map("audit_logs")
+}
+
+/// Tamper evidence for audit_logs (PRD §28, ARCHITECTURE §9). A job links
+/// committed audit rows in order: each link's hash covers the previous hash
+/// and the full audit row, so editing or deleting a row breaks every later
+/// link. Hashes are computed in SQL (audit_row_digest) by audit_chain_extend()
+/// and checked by audit_chain_verify(). Append-only, like audit_logs.
+model AuditChainLink {
+  seq        BigInt   @id @default(autoincrement())
+  auditLogId String   @unique @map("audit_log_id") @db.Uuid
+  /// 64 zeros for the first link.
+  prevHash   String   @map("prev_hash")
+  /// Hex SHA-256 of prevHash and the canonical audit row.
+  hash       String
+  chainedAt  DateTime @default(now()) @map("chained_at") @db.Timestamptz(3)
+
+  auditLog AuditLog @relation(fields: [auditLogId], references: [id], onDelete: Restrict)
+
+  @@map("audit_chain")
 }
 
 /// Stored responses for requests sent with an Idempotency-Key header (PRD §27).

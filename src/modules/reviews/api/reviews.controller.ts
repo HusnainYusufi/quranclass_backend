@@ -12,6 +12,8 @@ import {
   type OwnReviewView,
   publicReviewPageSchema,
   type PublicReviewView,
+  reviewSummarySchema,
+  type ReviewSummaryView,
   type UpdateReviewBody,
   updateReviewSchema,
 } from '../reviews.contracts.js';
@@ -54,6 +56,13 @@ export class ReviewsController {
     @Body({ schema: updateReviewSchema }) body: UpdateReviewBody,
   ): Promise<OwnReviewView> {
     return this.reviews.update(actor, bookingId, body);
+  }
+
+  @Get('teachers/:id/reviews/summary')
+  @Public()
+  @ApiZodResponse(200, reviewSummarySchema)
+  summary(@Param('id', { schema: id }) teacherId: string): Promise<ReviewSummaryView> {
+    return this.reviews.summary(teacherId);
   }
 
   @Get('teachers/:id/reviews')

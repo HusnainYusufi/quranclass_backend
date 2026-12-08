@@ -7,6 +7,7 @@ import type { Env } from '../../../config/env.js';
 import type {
   IdentityProvider,
   KeycloakRealmRole,
+  LoginFailure,
   RequiredAction,
 } from '../application/identity-provider.js';
 
@@ -89,8 +90,32 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     );
   }
 
+  async endSessions(userId: string): Promise<void> {
+    await this.call('log out user', (client) => client.users.logout({ id: userId }));
+  }
+
   async deleteUser(userId: string): Promise<void> {
     await this.call('delete user', (client) => client.users.del({ id: userId }));
+  }
+
+  async listLoginFailures(sinceMs: number, max: number): Promise<LoginFailure[]> {
+    const realm = this.config.get('KEYCLOAK_REALM', { infer: true });
+    // dateFrom is a calendar day (UTC); finer filtering happens below.
+    const dateFrom = new Date(sinceMs).toISOString().slice(0, 10);
+    const events = await this.call('list login events', (client) =>
+      client.realms.findEvents({ realm, type: ['LOGIN_ERROR'], dateFrom, first: 0, max }),
+    );
+    return events
+      .filter((event) => typeof event.time === 'number' && event.time > sinceMs)
+      .map((event) => ({
+        time: event.time!,
+        keycloakUserId: event.userId ?? null,
+        ipAddress: event.ipAddress ?? null,
+        error: event.error ?? 'unknown',
+        username:
+          typeof event.details?.['username'] === 'string' ? event.details['username'] : null,
+      }))
+      .sort((a, b) => a.time - b.time);
   }
 
   private async roleId(role: KeycloakRealmRole): Promise<string> {

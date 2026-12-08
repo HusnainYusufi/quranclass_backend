@@ -4,7 +4,14 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
+import { trustedClientIp } from './common/http/trusted-client-ip.js';
 import type { Env } from './config/env.js';
+import {
+  httpMetricsMiddleware,
+  metricsHandler,
+  registerOutboxMetrics,
+} from './infrastructure/observability/metrics.js';
+import { PrismaService } from './infrastructure/prisma/prisma.service.js';
 
 /**
  * HTTP-level setup shared by main.ts and the end-to-end tests, so tests run
@@ -16,8 +23,21 @@ export function configureApp(app: NestExpressApplication): void {
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();
   // Behind Nginx in production: trust the proxy's X-Forwarded-For for client IPs.
-  app.set('trust proxy', 'loopback, uniquelocal');
+  app.set('trust proxy', config.get('TRUST_PROXY', { infer: true }));
+  // Server-rendered portal calls: trust the browser IP the portal forwards.
+  app.use(trustedClientIp(config.get('PORTAL_PROXY_SECRET', { infer: true })));
   app.use(helmet());
+  // Prometheus: request metrics for every route, served at GET /metrics
+  // (outside /api, behind METRICS_TOKEN; docs/ops/observability.md).
+  registerOutboxMetrics(app.get(PrismaService));
+  app.use(httpMetricsMiddleware);
+  app.use(
+    '/metrics',
+    metricsHandler(
+      config.get('METRICS_TOKEN', { infer: true }),
+      config.get('NODE_ENV', { infer: true }) === 'production',
+    ),
+  );
   // LiveKit posts webhooks as application/webhook+json.
   app.useBodyParser('json', {
     type: ['application/json', 'application/webhook+json'],

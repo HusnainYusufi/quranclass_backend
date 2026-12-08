@@ -6,6 +6,7 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
+import { FinanceFacade } from '../../finance/index.js';
 import type {
   AdminSessionDetail,
   AdminSessionListQuery,
@@ -38,6 +39,7 @@ export class AdminSessionsUseCases {
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
     private readonly staffNames: StaffNames,
+    private readonly finance: FinanceFacade,
   ) {}
 
   async list(query: AdminSessionListQuery): Promise<Page<AdminSessionView>> {
@@ -199,20 +201,29 @@ export class AdminSessionsUseCases {
         },
       );
     }
+    const disputed = session.disputedStatus;
+    if (body.outcome === 'RESTORE' && !disputed) {
+      throw new InvalidStateError(
+        'class-not-disputed',
+        'Only a disputed class can keep its original outcome.',
+      );
+    }
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
       const changed = await this.sessions.updateIfStatus(
         session.id,
         [session.status],
-        body.outcome === 'COMPLETED'
-          ? { status: 'COMPLETED', finalizedAt: session.finalizedAt ?? now }
-          : {
-              status: 'CANCELLED',
-              finalizedAt: session.finalizedAt ?? now,
-              cancelledAt: now,
-              cancelledById: actor.userId,
-              cancelReason: body.reason,
-            },
+        body.outcome === 'RESTORE' && disputed
+          ? { status: disputed }
+          : body.outcome === 'COMPLETED'
+            ? { status: 'COMPLETED', finalizedAt: session.finalizedAt ?? now }
+            : {
+                status: 'CANCELLED',
+                finalizedAt: session.finalizedAt ?? now,
+                cancelledAt: now,
+                cancelledById: actor.userId,
+                cancelReason: body.reason,
+              },
         tx,
       );
       if (!changed) {
@@ -227,10 +238,29 @@ export class AdminSessionsUseCases {
         teacherId: session.teacherId,
         studentId: session.studentId,
       };
-      if (body.outcome === 'COMPLETED') {
-        await this.events.publish(tx, 'session.completed', { ...base, periodId: session.periodId });
+      if (body.outcome === 'RESTORE') {
+        // The original outcome and everything it caused stand.
+      } else if (body.outcome === 'COMPLETED') {
+        // A disputed class that had completed keeps its earning; others earn now.
+        if (disputed !== 'COMPLETED') {
+          await this.events.publish(tx, 'session.completed', {
+            ...base,
+            periodId: session.periodId,
+          });
+        }
       } else {
-        await this.events.publish(tx, 'session.cancelled', { ...base, reason: body.reason });
+        // An earning from the overturned outcome (completed, or a paid no-show)
+        // goes back; one already paid out needs a finance adjustment instead.
+        await this.finance.reverseEarning(
+          tx,
+          session.id,
+          `class resolved as cancelled: ${body.reason}`,
+        );
+        await this.events.publish(tx, 'session.cancelled', {
+          ...base,
+          reason: body.reason,
+          ...(body.creditLearner ? { creditLearner: true } : {}),
+        });
       }
       await this.audit.record(
         {
@@ -238,7 +268,13 @@ export class AdminSessionsUseCases {
           action: 'class.resolved',
           entityType: 'class_session',
           entityId: session.id,
-          metadata: { from: session.status, outcome: body.outcome, reason: body.reason },
+          metadata: {
+            from: session.status,
+            outcome: body.outcome,
+            reason: body.reason,
+            disputedStatus: disputed,
+            creditLearner: body.creditLearner ?? false,
+          },
         },
         tx,
       );

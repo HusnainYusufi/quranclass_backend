@@ -1,0 +1,3 @@
+# pgbackrest_exporter on the db VPS.
+- targets: ['10.0.0.3:9854']
+  labels: { machine: db }

@@ -5,6 +5,7 @@ import { SettingsFacade } from '../../settings/index.js';
 import { TeachersFacade } from '../../teachers/index.js';
 import { startSlots, subtractIntervals } from '../domain/availability.js';
 import type { FreeSlotsQuery, FreeSlotsView } from '../scheduling.contracts.js';
+import { SchedulingRepository } from '../infrastructure/scheduling.repository.js';
 import { Calendar } from './calendar.js';
 
 const DAY_MS = 86_400_000;
@@ -18,6 +19,7 @@ const GRID_MINUTES = 30;
 export class FreeSlotsQueryService {
   constructor(
     private readonly calendar: Calendar,
+    private readonly repository: SchedulingRepository,
     private readonly teachers: TeachersFacade,
     private readonly classes: ClassesFacade,
     private readonly settings: SettingsFacade,
@@ -42,11 +44,16 @@ export class FreeSlotsQueryService {
         `Ask for at most ${MAX_RANGE_DAYS} days at a time.`,
       );
     }
-    const [available, busy] = await Promise.all([
+    // Monthly learners' next-period times are held for them, so they are not free.
+    const [available, busy, reserved] = await Promise.all([
       this.calendar.available(teacherId, from, to),
       this.classes.busyIntervals({ teacherId }, from, to),
+      this.repository.reservations({ teacherId }, from, to),
     ]);
-    const free = subtractIntervals(available, busy);
+    const free = subtractIntervals(available, [
+      ...busy,
+      ...reserved.map((row) => ({ start: row.startsAt, end: row.endsAt })),
+    ]);
     const slots = startSlots(free, query.duration, GRID_MINUTES, from, teacher.timezone);
     return {
       teacherId,

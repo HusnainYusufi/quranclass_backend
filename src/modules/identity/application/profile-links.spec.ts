@@ -7,6 +7,7 @@ describe('ProfileLinksRegistry', () => {
       studentProfileId: null,
       guardedStudentIds: [],
       teacherProfileId: null,
+      guardianConsent: null,
     });
   });
 
@@ -20,6 +21,7 @@ describe('ProfileLinksRegistry', () => {
       studentProfileId: 's-u1',
       guardedStudentIds: ['c1'],
       teacherProfileId: 't1',
+      guardianConsent: null,
     });
   });
 });

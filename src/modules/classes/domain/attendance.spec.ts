@@ -179,3 +179,30 @@ describe('attendance decision (PRD §12)', () => {
     expect(summary.student.connectedNow).toBe(false);
   });
 });
+
+describe('decide after the Ustad ends the class', () => {
+  const ended = (events: PresenceEvent[], endMinute: number, nowMinute: number) => {
+    const now = at(nowMinute);
+    const summary = summarize(session, events, policy, now);
+    return decide(session, summary, policy, now, at(endMinute));
+  };
+
+  it('completes at once when the overlap is already enough', () => {
+    const events = [join('USTAD', 0), join('STUDENT', 0), leave('USTAD', 26), leave('STUDENT', 26)];
+    expect(ended(events, 26, 26)).toEqual({ final: true, status: 'COMPLETED', reason: null });
+  });
+
+  it('sends a short class ended early to review instead of waiting for the scheduled end', () => {
+    const events = [join('USTAD', 0), join('STUDENT', 1), leave('USTAD', 12), leave('STUDENT', 12)];
+    expect(ended(events, 12, 12)).toEqual({
+      final: true,
+      status: 'UNDER_REVIEW',
+      reason: 'ended-early-by-ustad',
+    });
+  });
+
+  it('waits while someone is still connected', () => {
+    const events = [join('USTAD', 0), join('STUDENT', 1), leave('USTAD', 12)];
+    expect(ended(events, 12, 12)).toEqual({ final: false });
+  });
+});

@@ -11,6 +11,7 @@ import type {
   BlogQuery,
   FaqView,
   Locale,
+  PageSummary,
   PageView,
   TestimonialView,
 } from '../cms.contracts.js';
@@ -38,6 +39,31 @@ export class CmsQueries {
   }
 
   /** A published page; falls back to English when the Urdu version does not exist yet. */
+  /** Published pages, newest change first; at most 500 (the site has a handful). */
+  async pages(locale: Locale | undefined): Promise<PageSummary[]> {
+    const rows = await this.prisma.cmsPage.findMany({
+      where: { status: 'PUBLISHED', ...(locale ? { locale } : {}) },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      take: 500,
+      select: {
+        slug: true,
+        locale: true,
+        title: true,
+        seoDescription: true,
+        publishedAt: true,
+        updatedAt: true,
+      },
+    });
+    return rows.map((row) => ({
+      slug: row.slug,
+      locale: row.locale,
+      title: row.title,
+      seoDescription: row.seoDescription,
+      publishedAt: row.publishedAt?.toISOString() ?? null,
+      updatedAt: row.updatedAt.toISOString(),
+    }));
+  }
+
   async page(slug: string, locale: Locale): Promise<PageView> {
     const pages = await this.prisma.cmsPage.findMany({
       where: {

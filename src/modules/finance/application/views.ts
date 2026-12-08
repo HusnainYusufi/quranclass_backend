@@ -47,11 +47,27 @@ export function toInvoiceSummary(invoice: Invoice): InvoiceSummary {
     discountMinor: invoice.discountMinor,
     totalMinor: invoice.totalMinor,
     refundedMinor: invoice.refundedMinor,
+    creditAppliedMinor: invoice.creditAppliedMinor,
+    creditReturnedMinor: invoice.creditReturnedMinor,
     currency: invoice.currency,
     status: invoice.status,
     dueAt: invoice.dueAt,
     paidAt: invoice.paidAt,
   };
+}
+
+/** What the payer still has to transfer for an invoice they can pay. */
+export function amountDue(
+  invoice: Pick<Invoice, 'status' | 'totalMinor' | 'creditAppliedMinor'>,
+): number {
+  if (
+    invoice.status !== 'UNPAID' &&
+    invoice.status !== 'OVERDUE' &&
+    invoice.status !== 'PENDING_VERIFICATION'
+  ) {
+    return 0;
+  }
+  return Math.max(0, invoice.totalMinor - invoice.creditAppliedMinor);
 }
 
 export function toInvoiceView(
@@ -71,6 +87,9 @@ export function toInvoiceView(
     discountMinor: invoice.discountMinor,
     totalMinor: invoice.totalMinor,
     refundedMinor: invoice.refundedMinor,
+    creditAppliedMinor: invoice.creditAppliedMinor,
+    creditReturnedMinor: invoice.creditReturnedMinor,
+    amountDueMinor: amountDue(invoice),
     currency: invoice.currency,
     couponCode: invoice.coupon?.code ?? null,
     status: invoice.status,
@@ -94,6 +113,7 @@ export function toPaymentView(payment: Payment): PaymentView {
     payerNote: payment.payerNote,
     rejectionReason: payment.rejectionReason,
     verifiedAt: iso(payment.verifiedAt),
+    paymentAccountId: payment.paymentAccountId,
     createdAt: payment.createdAt.toISOString(),
   };
 }
@@ -135,8 +155,10 @@ export function toCommissionRuleView(rule: CommissionRule): CommissionRuleView {
 export function toEarningView(earning: TeacherEarning): EarningView {
   return {
     id: earning.id,
+    kind: earning.kind,
     sessionId: earning.sessionId,
     bookingId: earning.bookingId,
+    adjustmentId: earning.adjustmentId,
     grossMinor: earning.grossMinor,
     commissionBasisPoints: earning.commissionBasisPoints,
     commissionMinor: earning.commissionMinor,
@@ -165,6 +187,8 @@ export function toRefundView(
     method: refund.method,
     reference: refund.reference,
     paidAt: iso(refund.paidAt),
+    paidFromAccountId: refund.paidFromAccountId,
+    deliveredMinor: refund.deliveredMinor,
     createdAt: refund.createdAt.toISOString(),
   };
 }

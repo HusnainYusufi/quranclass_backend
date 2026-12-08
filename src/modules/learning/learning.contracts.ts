@@ -8,19 +8,37 @@ import {
   CertificateKind,
   CertificateStatus,
   CurriculumStatus,
+  HifzExamKind,
+  HifzExamStatus,
   LearnerLevel,
   LessonType,
   MistakeKind,
+  MushafStatus,
+  QuranScript,
   RevelationPlace,
+  RevisionCycle,
+  RevisionScope,
   SessionStatus,
+  SkillStatus,
+  SkillTrack,
   Specialization,
 } from '../../generated/prisma/enums.js';
+import { QAIDA_MAX_LESSON, QAIDA_MAX_PAGE, TAJWEED_TOPICS } from './domain/tajweed.js';
 
 const surahNumber = z.int().min(1).max(114);
 const ayah = z.int().min(1).max(286);
 const shortText = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).nullish();
 const isoDateString = z.iso.date();
+const qaidaLesson = z.int().min(1).max(QAIDA_MAX_LESSON);
+const qaidaPage = z.int().min(1).max(QAIDA_MAX_PAGE);
+const tajweedTopic = z.enum(TAJWEED_TOPICS);
+/** Qaida and Tajweed detail shared by lessons, assignments and assessments (PRD §13). */
+const skillFields = {
+  qaidaLesson: qaidaLesson.nullish(),
+  qaidaPage: qaidaPage.nullish(),
+  tajweedTopic: tajweedTopic.nullish(),
+};
 
 // ── Quran reference ─────────────────────────────────────────────────────────
 
@@ -53,6 +71,11 @@ export const lessonSchema = z.object({
   surahNumber: z.int().nullable(),
   fromAyah: z.int().nullable(),
   toAyah: z.int().nullable(),
+  qaidaLesson: z.int().nullable(),
+  qaidaPage: z.int().nullable(),
+  exercise: z.string().nullable(),
+  completionCriteria: z.string().nullable(),
+  tajweedTopic: z.string().nullable(),
 });
 export type LessonView = z.infer<typeof lessonSchema>;
 
@@ -140,6 +163,9 @@ const lessonFields = z.strictObject({
   content: optionalText(20_000),
   lessonType: z.enum(LessonType),
   ...rangeFields,
+  ...skillFields,
+  exercise: optionalText(2000),
+  completionCriteria: optionalText(2000),
 });
 
 export const lessonBodySchema = lessonFields.refine(hasCompleteRangeOrNone, rangeMessage);
@@ -162,9 +188,12 @@ export const reviewNoteSchema = z.strictObject({ note: optionalText(2000) });
 const assignmentFields = z.strictObject({
   lessonType: z.enum(LessonType),
   lessonId: z.uuid().nullish(),
+  /** The program; taken from the lesson when lessonId is given. */
+  curriculumId: z.uuid().nullish(),
   juz: z.int().min(1).max(30).nullish(),
   ...rangeFields,
   page: z.int().min(1).max(604).nullish(),
+  ...skillFields,
   previousRevision: optionalText(500),
   instructions: optionalText(2000),
 });
@@ -194,6 +223,11 @@ export const assignmentSchema = z.object({
   teacherId: z.uuid(),
   lessonId: z.uuid().nullable(),
   lessonTitle: z.string().nullable(),
+  /** Position of the lesson in its program, and the program's size. */
+  lessonSequence: z.int().nullable(),
+  curriculumId: z.uuid().nullable(),
+  curriculumTitle: z.string().nullable(),
+  curriculumLessonCount: z.int().nullable(),
   lessonType: z.enum(LessonType),
   juz: z.int().nullable(),
   surahNumber: z.int().nullable(),
@@ -201,6 +235,9 @@ export const assignmentSchema = z.object({
   fromAyah: z.int().nullable(),
   toAyah: z.int().nullable(),
   page: z.int().nullable(),
+  qaidaLesson: z.int().nullable(),
+  qaidaPage: z.int().nullable(),
+  tajweedTopic: z.string().nullable(),
   previousRevision: z.string().nullable(),
   instructions: z.string().nullable(),
   assignedFor: z.string(),
@@ -213,6 +250,8 @@ export const assignmentPageSchema = pageSchema(assignmentSchema);
 
 export const assignmentListQuerySchema = pageQuerySchema.extend({
   status: z.enum(AssignmentStatus).optional(),
+  /** Standalone homework only (no class), or class lessons only. */
+  kind: z.enum(['homework', 'class']).optional(),
 });
 export type AssignmentListQuery = z.infer<typeof assignmentListQuerySchema>;
 
@@ -241,6 +280,8 @@ const assessmentFields = {
   completedSurah: surahNumber.nullish(),
   completedFromAyah: ayah.nullish(),
   completedToAyah: ayah.nullish(),
+  ...skillFields,
+  exercise: optionalText(500),
   result: z.enum(AssessmentResult).nullish(),
   homework: optionalText(2000),
   nextLesson: optionalText(500),
@@ -302,10 +343,19 @@ export const assessmentSchema = z.object({
   completedSurah: z.int().nullable(),
   completedFromAyah: z.int().nullable(),
   completedToAyah: z.int().nullable(),
+  qaidaLesson: z.int().nullable(),
+  qaidaPage: z.int().nullable(),
+  exercise: z.string().nullable(),
+  tajweedTopic: z.string().nullable(),
   result: z.enum(AssessmentResult).nullable(),
   homework: z.string().nullable(),
   nextLesson: z.string().nullable(),
   notes: z.string().nullable(),
+  /**
+   * Until when the Ustad may correct it (learning.assessmentCorrectionDays);
+   * academic supervisors may correct at any time. Null for drafts.
+   */
+  correctableUntil: z.date().nullable(),
   /** Present only for staff with assessments.review. */
   supervisorNotes: z.string().nullable().optional(),
   revision: z.int(),
@@ -326,6 +376,8 @@ export const assessmentBriefSchema = z.object({
   completedSurah: z.int().nullable(),
   completedFromAyah: z.int().nullable(),
   completedToAyah: z.int().nullable(),
+  qaidaLesson: z.int().nullable(),
+  tajweedTopic: z.string().nullable(),
   fluency: z.int().nullable(),
   pronunciation: z.int().nullable(),
   memorizationAccuracy: z.int().nullable(),
@@ -356,6 +408,18 @@ export const adminAssessmentSchema = assessmentSchema.extend({
 export type AdminAssessmentView = z.infer<typeof adminAssessmentSchema>;
 export const adminAssessmentPageSchema = pageSchema(adminAssessmentSchema);
 
+/** One audited correction: the values before it, why, and who made it (PRD §14). */
+export const assessmentRevisionSchema = z.object({
+  revision: z.int(),
+  reason: z.string(),
+  editedById: z.uuid(),
+  editedByName: z.string().nullable(),
+  previous: z.record(z.string(), z.unknown()),
+  createdAt: z.date(),
+});
+export type AssessmentRevisionView = z.infer<typeof assessmentRevisionSchema>;
+export const assessmentRevisionListSchema = z.object({ items: z.array(assessmentRevisionSchema) });
+
 // ── The class lesson (what the classroom reader shows) ─────────────────────
 
 export const classLessonSchema = z.object({
@@ -382,6 +446,60 @@ const kindTotalsSchema = z.object({
   juzComplete: z.int(),
   juzEquivalent: z.number(),
   percent: z.number(),
+});
+
+export const attendanceSchema = z.object({
+  attended: z.int(),
+  completed: z.int(),
+  studentNoShows: z.int(),
+  bothAbsent: z.int(),
+  ustadNoShows: z.int(),
+  /** Basis points (10000 = 100%); null before the first finalized class. */
+  attendanceRateBp: z.int().nullable(),
+  currentStreak: z.int(),
+  longestStreak: z.int(),
+});
+
+export const skillSchema = z.object({
+  track: z.enum(SkillTrack),
+  /** Qaida lesson number, or Tajweed topic key. */
+  unit: z.string(),
+  status: z.enum(SkillStatus),
+  attempts: z.int(),
+  lastPractisedAt: z.date(),
+  masteredAt: z.date().nullable(),
+});
+
+export const trendPointSchema = z.object({
+  weekStart: z.string(),
+  assessments: z.int(),
+  recitationMistakes: z.number().nullable(),
+  tajweedMistakes: z.number().nullable(),
+  hesitations: z.number().nullable(),
+  teacherPrompts: z.number().nullable(),
+  uniqueMistakes: z.int(),
+});
+
+export const mistakeHotspotSchema = z.object({
+  surahNumber: z.int(),
+  ayahNumber: z.int(),
+  count: z.int(),
+  kinds: z.array(z.enum(MistakeKind)),
+  lastAt: z.date(),
+});
+
+export const milestoneSchema = z.object({
+  kind: z.enum([
+    'CLASSES_ATTENDED',
+    'SURAH_MEMORIZED',
+    'JUZ_MEMORIZED',
+    'QAIDA_LESSON_MASTERED',
+    'TAJWEED_TOPIC_MASTERED',
+    'CERTIFICATE_ISSUED',
+  ]),
+  value: z.int().nullable(),
+  label: z.string().nullable(),
+  at: z.date(),
 });
 
 export const progressSchema = z.object({
@@ -413,14 +531,310 @@ export const progressSchema = z.object({
     teacherPrompts: z.number().nullable(),
   }),
   recentAssessments: z.array(assessmentBriefSchema),
+  attendance: attendanceSchema,
+  skills: z.array(skillSchema),
+  mistakeTrend: z.array(trendPointSchema),
+  mistakeHotspots: z.array(mistakeHotspotSchema),
+  milestones: z.array(milestoneSchema),
 });
 export type ProgressView = z.infer<typeof progressSchema>;
+
+/** One recorded ayah-level mistake, with the class it was noted in (PRD §14, §15). */
+export const mistakeHistorySchema = z.object({
+  id: z.uuid(),
+  sessionId: z.uuid(),
+  surahNumber: z.int(),
+  ayahNumber: z.int(),
+  kind: z.enum(MistakeKind),
+  note: z.string().nullable(),
+  recordedAt: z.date(),
+});
+export const mistakeHistoryPageSchema = pageSchema(mistakeHistorySchema);
+export const mistakeHistoryQuerySchema = pageQuerySchema.extend({
+  surah: z.coerce.number().int().min(1).max(114).optional(),
+  kind: z.enum(MistakeKind).optional(),
+});
+export type MistakeHistoryQuery = z.infer<typeof mistakeHistoryQuerySchema>;
+export type MistakeHistoryView = z.infer<typeof mistakeHistorySchema>;
+
+/** `GET /students/:id/overview`: what a dashboard card needs for one learner. */
+export const studentOverviewSchema = z.object({
+  studentId: z.uuid(),
+  student: z
+    .object({
+      name: z.string(),
+      learningObjective: z.enum(Specialization),
+      currentLevel: z.enum(LearnerLevel),
+    })
+    .nullable(),
+  /** Today's lesson (Sabaq) when one is set for today, else the next open one. */
+  todayLesson: assignmentSchema.nullable(),
+  nextLesson: assignmentSchema.nullable(),
+  nextClass: z
+    .object({ id: z.uuid(), startsAt: z.date(), endsAt: z.date(), status: z.enum(SessionStatus) })
+    .nullable(),
+  attendance: attendanceSchema,
+  revision: z.object({ overdue: z.int(), dueToday: z.int() }),
+  latestMilestone: milestoneSchema.nullable(),
+  lastAssessment: assessmentBriefSchema.nullable(),
+  openHomework: z.int(),
+});
+export type StudentOverview = z.infer<typeof studentOverviewSchema>;
+
+// ── Revision schedule ──────────────────────────────────────────────────────
+
+export const revisionTrackSchema = z.object({
+  id: z.uuid(),
+  studentId: z.uuid(),
+  scope: z.enum(RevisionScope),
+  reference: z.int(),
+  /** Surah transliteration or "Juz n". */
+  label: z.string(),
+  cycle: z.enum(RevisionCycle),
+  intervalDays: z.int(),
+  lastRevisedAt: z.date().nullable(),
+  nextDueOn: z.string(),
+  dueState: z.enum(['OVERDUE', 'DUE_TODAY', 'UPCOMING']),
+  daysOverdue: z.int(),
+  active: z.boolean(),
+});
+export type RevisionTrackView = z.infer<typeof revisionTrackSchema>;
+
+export const revisionViewSchema = z.object({
+  studentId: z.uuid(),
+  today: z.string(),
+  tracks: z.array(revisionTrackSchema),
+  /** When each Surah and Juz was last revised (passed revision lessons). */
+  lastRevisedSurahs: z.array(z.object({ surah: z.int(), label: z.string(), at: z.date() })),
+  lastRevisedJuz: z.array(z.object({ juz: z.int(), at: z.date() })),
+});
+export type RevisionView = z.infer<typeof revisionViewSchema>;
+
+const tzQuery = z
+  .string()
+  .max(64)
+  .refine((value) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: value });
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Unknown time zone.')
+  .optional();
+export const revisionQuerySchema = z.object({ tz: tzQuery });
+
+export const createRevisionTrackSchema = z
+  .strictObject({
+    scope: z.enum(RevisionScope),
+    reference: z.int().min(1).max(114),
+    cycle: z.enum(RevisionCycle),
+    intervalDays: z.int().min(1).max(365).optional(),
+    /** First due date; today when omitted. */
+    nextDueOn: isoDateString.optional(),
+  })
+  .refine((body) => body.scope === 'SURAH' || body.reference <= 30, {
+    message: 'A Juz is between 1 and 30.',
+    path: ['reference'],
+  });
+export type CreateRevisionTrackBody = z.infer<typeof createRevisionTrackSchema>;
+
+export const updateRevisionTrackSchema = z
+  .strictObject({
+    intervalDays: z.int().min(1).max(365).optional(),
+    nextDueOn: isoDateString.optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((body) => Object.keys(body).length > 0, 'Change at least one field.');
+export type UpdateRevisionTrackBody = z.infer<typeof updateRevisionTrackSchema>;
+
+/** Overdue and due-today revision across an Ustad's learners. */
+export const revisionDueSchema = z.object({
+  today: z.string(),
+  items: z.array(revisionTrackSchema.extend({ studentName: z.string() })),
+});
+
+// ── Placement ──────────────────────────────────────────────────────────────
+
+export const createPlacementSchema = z.strictObject({
+  specialization: z.enum(Specialization),
+  level: z.enum(LearnerLevel),
+  sessionId: z.uuid().nullish(),
+  startingPoint: optionalText(200),
+  qaidaLesson: qaidaLesson.nullish(),
+  surahNumber: surahNumber.nullish(),
+  fromAyah: ayah.nullish(),
+  recommendedCurriculumId: z.uuid().nullish(),
+  notes: optionalText(2000),
+});
+export type CreatePlacementBody = z.infer<typeof createPlacementSchema>;
+
+export const placementSchema = z.object({
+  id: z.uuid(),
+  studentId: z.uuid(),
+  sessionId: z.uuid().nullable(),
+  assessedById: z.uuid(),
+  assessedByName: z.string().nullable(),
+  teacherId: z.uuid().nullable(),
+  specialization: z.enum(Specialization),
+  level: z.enum(LearnerLevel),
+  startingPoint: z.string().nullable(),
+  qaidaLesson: z.int().nullable(),
+  surahNumber: z.int().nullable(),
+  fromAyah: z.int().nullable(),
+  recommendedCurriculumId: z.uuid().nullable(),
+  recommendedCurriculumTitle: z.string().nullable(),
+  notes: z.string().nullable(),
+  createdAt: z.date(),
+});
+export type PlacementView = z.infer<typeof placementSchema>;
+export const placementListSchema = z.object({ items: z.array(placementSchema) });
+
+// ── Curriculum progress ────────────────────────────────────────────────────
+
+export const curriculumProgressSchema = z.object({
+  items: z.array(
+    z.object({
+      curriculumId: z.uuid(),
+      title: z.string(),
+      titleUr: z.string().nullable(),
+      specialization: z.enum(Specialization),
+      level: z.enum(LearnerLevel),
+      lessonCount: z.int(),
+      passedLessons: z.int(),
+      /** The first lesson in sequence not yet passed; null when all are passed. */
+      nextLesson: lessonSchema.nullable(),
+      lastActivityAt: z.date().nullable(),
+    }),
+  ),
+});
+export type CurriculumProgressView = z.infer<typeof curriculumProgressSchema>;
+
+// ── Hifz completion exams ──────────────────────────────────────────────────
+
+export const scheduleHifzExamSchema = z.strictObject({
+  studentId: z.uuid(),
+  kind: z.enum(HifzExamKind),
+  /** Juz to examine; ignored for COMPLETE (all 30). */
+  juz: z.array(z.int().min(1).max(30)).min(1).max(30).optional(),
+  scheduledFor: z.iso.datetime({ offset: true }).transform((value) => new Date(value)),
+  examinerId: z.uuid(),
+  notes: optionalText(2000),
+});
+export type ScheduleHifzExamBody = z.infer<typeof scheduleHifzExamSchema>;
+
+export const juzResultSchema = z.strictObject({
+  juz: z.int().min(1).max(30),
+  score: z.int().min(0).max(100),
+  mistakes: z.int().min(0).max(1000),
+  passed: z.boolean(),
+  note: optionalText(500),
+});
+
+export const recordHifzResultsSchema = z.strictObject({
+  results: z.array(juzResultSchema).min(1).max(30),
+  notes: optionalText(4000),
+});
+export type RecordHifzResultsBody = z.infer<typeof recordHifzResultsSchema>;
+
+export const hifzExamSchema = z.object({
+  id: z.uuid(),
+  studentId: z.uuid(),
+  studentName: z.string().nullable(),
+  kind: z.enum(HifzExamKind),
+  juz: z.array(z.int()),
+  scheduledFor: z.date(),
+  examinerId: z.uuid(),
+  examinerName: z.string().nullable(),
+  status: z.enum(HifzExamStatus),
+  results: z.array(
+    z.object({
+      juz: z.int(),
+      score: z.int(),
+      mistakes: z.int(),
+      passed: z.boolean(),
+      note: z.string().nullable().optional(),
+    }),
+  ),
+  /** Memorization recorded per Juz (percent); live until decided, then frozen. */
+  coverage: z.array(z.object({ juz: z.int(), percent: z.number() })),
+  notes: z.string().nullable(),
+  decidedAt: z.date().nullable(),
+  decidedByName: z.string().nullable(),
+  certificateIds: z.array(z.uuid()),
+  createdAt: z.date(),
+});
+export type HifzExamView = z.infer<typeof hifzExamSchema>;
+export const hifzExamPageSchema = pageSchema(hifzExamSchema);
+export const hifzExamListQuerySchema = pageQuerySchema.extend({
+  studentId: z.uuid().optional(),
+  status: z.enum(HifzExamStatus).optional(),
+});
+export type HifzExamListQuery = z.infer<typeof hifzExamListQuerySchema>;
+
+// ── Quran reader (licensed text only) ──────────────────────────────────────
+
+export const mushafEditionSchema = z.object({
+  id: z.uuid(),
+  key: z.string(),
+  name: z.string(),
+  nameUr: z.string().nullable(),
+  script: z.enum(QuranScript),
+  linesPerPage: z.int().nullable(),
+  pageCount: z.int(),
+  sourceName: z.string(),
+  licence: z.string(),
+  status: z.enum(MushafStatus),
+  verifiedAt: z.date().nullable(),
+  ayahCount: z.int(),
+});
+export type MushafEditionView = z.infer<typeof mushafEditionSchema>;
+export const mushafEditionListSchema = z.object({ items: z.array(mushafEditionSchema) });
+
+export const mushafPageSchema = z.object({
+  edition: z.string(),
+  page: z.int(),
+  pageCount: z.int(),
+  ayahs: z.array(
+    z.object({
+      surah: z.int(),
+      ayah: z.int(),
+      text: z.string(),
+      juz: z.int(),
+      hizb: z.int().nullable(),
+    }),
+  ),
+});
+export type MushafPageView = z.infer<typeof mushafPageSchema>;
+
+export const createBookmarkSchema = z.strictObject({
+  surahNumber,
+  ayahNumber: ayah,
+  label: optionalText(120),
+});
+export type CreateBookmarkBody = z.infer<typeof createBookmarkSchema>;
+
+export const bookmarkSchema = z.object({
+  id: z.uuid(),
+  studentId: z.uuid(),
+  surahNumber: z.int(),
+  surahName: z.string(),
+  ayahNumber: z.int(),
+  label: z.string().nullable(),
+  createdAt: z.date(),
+});
+export type BookmarkView = z.infer<typeof bookmarkSchema>;
+export const bookmarkListSchema = z.object({ items: z.array(bookmarkSchema) });
+
+export const verifyEditionSchema = z.strictObject({ notes: optionalText(2000) });
 
 // ── Certificates ────────────────────────────────────────────────────────────
 
 export const requestCertificateSchema = z.strictObject({
   studentId: z.uuid(),
   kind: z.enum(CertificateKind),
+  /** Required for Hifz certificates: the learner's passed Hifz exam. */
+  hifzExamId: z.uuid().nullish(),
   title: shortText(160).pipe(z.string().min(3)),
   details: z
     .record(z.string().trim().min(1).max(60), z.union([z.string().trim().max(500), z.number()]))
@@ -457,6 +871,9 @@ export const certificateSchema = z.object({
   revokeReason: z.string().nullable(),
   /** Why staff rejected the request; null unless REJECTED. */
   rejectionReason: z.string().nullable(),
+  /** The academic authority who approved it. */
+  approvedByName: z.string().nullable(),
+  hifzExamId: z.uuid().nullable(),
   createdAt: z.date(),
 });
 export type CertificateView = z.infer<typeof certificateSchema>;
@@ -479,5 +896,7 @@ export const certificateVerificationSchema = z.object({
   status: z.enum(['ISSUED', 'REVOKED']),
   issuedAt: z.date().nullable(),
   revokedAt: z.date().nullable(),
+  /** The academic authority who approved it. */
+  approvedByName: z.string().nullable(),
 });
 export type CertificateVerification = z.infer<typeof certificateVerificationSchema>;

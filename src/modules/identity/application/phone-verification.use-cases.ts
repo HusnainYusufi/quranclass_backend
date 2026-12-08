@@ -7,6 +7,10 @@ import {
 } from '../../../common/errors/domain-error.js';
 import { FieldEncryption } from '../../../infrastructure/crypto/field-encryption.js';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service.js';
+import {
+  SecurityEvents,
+  SecurityEventType,
+} from '../../../infrastructure/security/security-events.js';
 import { AuditFacade } from '../../audit/index.js';
 import { SettingsFacade } from '../../settings/index.js';
 import { generateOtp, otpMessage } from '../domain/otp.js';
@@ -31,6 +35,7 @@ export class StartPhoneVerificationUseCase {
     private readonly users: UserRepository,
     private readonly settings: SettingsFacade,
     private readonly crypto: FieldEncryption,
+    private readonly security: SecurityEvents,
     @Inject(SMS_SENDER) private readonly sms: SmsSender,
   ) {}
 
@@ -59,6 +64,11 @@ export class StartPhoneVerificationUseCase {
       }
     }
     if (recent.length >= DAILY_LIMIT) {
+      await this.security.record({
+        type: SecurityEventType.OtpDailyLimit,
+        userId: actor.userId,
+        metadata: { codesToday: recent.length },
+      });
       throw new TooManyRequestsError(
         'otp-daily-limit',
         'Too many codes today. Try again tomorrow.',
@@ -101,6 +111,7 @@ export class ConfirmPhoneVerificationUseCase {
     private readonly settings: SettingsFacade,
     private readonly crypto: FieldEncryption,
     private readonly audit: AuditFacade,
+    private readonly security: SecurityEvents,
   ) {}
 
   async execute(actor: Actor, code: string): Promise<void> {
@@ -121,6 +132,11 @@ export class ConfirmPhoneVerificationUseCase {
       data: { attempts: { increment: 1 } },
     });
     if (counted.count === 0) {
+      await this.security.record({
+        type: SecurityEventType.OtpLocked,
+        userId: actor.userId,
+        metadata: { verificationId: verification.id },
+      });
       throw new TooManyRequestsError(
         'otp-too-many-attempts',
         'Too many wrong codes. Ask for a new one.',
@@ -131,9 +147,13 @@ export class ConfirmPhoneVerificationUseCase {
       `${actor.userId}:${verification.phone}:${code}`,
     );
     if (!this.crypto.matches(verification.codeHash, expected)) {
-      throw new InvalidInputError('otp-invalid', 'The code is not correct.', {
-        attemptsLeft: Math.max(0, maxAttempts - verification.attempts - 1),
+      const attemptsLeft = Math.max(0, maxAttempts - verification.attempts - 1);
+      await this.security.record({
+        type: SecurityEventType.OtpFailed,
+        userId: actor.userId,
+        metadata: { verificationId: verification.id, attemptsLeft },
       });
+      throw new InvalidInputError('otp-invalid', 'The code is not correct.', { attemptsLeft });
     }
 
     const now = new Date();

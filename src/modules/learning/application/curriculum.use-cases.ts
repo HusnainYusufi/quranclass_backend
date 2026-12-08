@@ -172,6 +172,11 @@ export class CurriculumUseCases {
           surahNumber: body.surahNumber ?? null,
           fromAyah: body.fromAyah ?? null,
           toAyah: body.toAyah ?? null,
+          qaidaLesson: body.qaidaLesson ?? null,
+          qaidaPage: body.qaidaPage ?? null,
+          exercise: body.exercise ?? null,
+          completionCriteria: body.completionCriteria ?? null,
+          tajweedTopic: body.tajweedTopic ?? null,
         },
       });
       await this.record(actor, 'curriculum.lesson_added', curriculumId, tx, {

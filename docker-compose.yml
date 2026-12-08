@@ -52,6 +52,8 @@ services:
       - '8180:8080'
     volumes:
       - ./docker/keycloak/import:/opt/keycloak/data/import:ro
+      # Login and email theme with Urdu (RTL) messages; selected by the realm.
+      - ./docker/keycloak/themes/quranclass:/opt/keycloak/themes/quranclass:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -72,6 +74,7 @@ services:
     ports:
       - '7880:7880'
       - '7881:7881'
+      - '3478:3478/udp'
       - '50000-50100:50000-50100/udp'
     volumes:
       - ./docker/livekit/livekit.yaml:/etc/livekit.yaml:ro
@@ -96,7 +99,31 @@ services:
     volumes:
       - object-storage-data:/data
 
+  clamav:
+    # Malware scanner for uploads (PRD §28). Optional in development, where
+    # FILE_SCAN_MODE=skip marks uploads clean; start it with
+    # `docker compose --profile scan up -d clamav` and set FILE_SCAN_MODE=clamav.
+    # The first start downloads signatures (a few minutes, ~300 MB).
+    image: clamav/clamav-debian:stable
+    profiles: ['scan']
+    environment:
+      # Must exceed the largest upload (intro videos: 100 MB).
+      CLAMD_CONF_StreamMaxLength: 110M
+      CLAMD_CONF_MaxFileSize: 110M
+      CLAMD_CONF_MaxScanSize: 220M
+    ports:
+      - '3310:3310'
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 300s
+
 volumes:
   postgres-data:
   redis-data:
   object-storage-data:
+  clamav-data:

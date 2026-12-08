@@ -8,6 +8,12 @@ model Review {
   authorId       String       @map("author_id") @db.Uuid
   /// 1 to 5.
   rating         Int          @db.SmallInt
+  /// Sub-ratings 1 to 5 (PRD §21); null on reviews written before they existed.
+  teachingQuality Int?        @map("teaching_quality") @db.SmallInt
+  quranKnowledge  Int?        @map("quran_knowledge") @db.SmallInt
+  communication   Int?        @db.SmallInt
+  punctuality     Int?        @db.SmallInt
+  professionalism Int?        @db.SmallInt
   comment        String?
   status         ReviewStatus @default(PUBLISHED)
   moderatedById  String?      @map("moderated_by_id") @db.Uuid

@@ -1,10 +1,13 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { type Actor, CurrentActor, RequireRoles, Role } from '../../../common/auth/index.js';
 import { ApiZodResponse } from '../../../common/http/api-zod-response.js';
+import { Idempotent } from '../../../common/http/idempotency.js';
+import { ChatUseCases } from '../application/chat.use-cases.js';
 import { JoinUseCase } from '../application/join.use-case.js';
+import { LiveClassUseCases } from '../application/live-class.use-cases.js';
 import { ModerationUseCases } from '../application/moderation.use-cases.js';
 import { ParticipantQueries } from '../application/participant.queries.js';
 import { QualityUseCases } from '../application/quality.use-cases.js';
@@ -12,6 +15,26 @@ import { RescheduleUseCases } from '../application/reschedule.use-cases.js';
 import {
   type CalendarQuery,
   calendarQuerySchema,
+  chatListSchema,
+  chatMessageSchema,
+  type ChatMessageView,
+  type ChatSendBody,
+  chatSendSchema,
+  type DisputeBody,
+  disputeSchema,
+  type EndClassBody,
+  endClassSchema,
+  type JoinAttemptBody,
+  joinAttemptSchema,
+  networkTestSchema,
+  type NetworkTestView,
+  type PresencePingBody,
+  presencePingSchema,
+  type ReadingPositionInput,
+  readingPositionInputSchema,
+  readingPositionResponseSchema,
+  readingPositionSchema,
+  type ReadingPositionView,
   joinTokenSchema,
   type JoinTokenView,
   type ProposeRescheduleBody,
@@ -46,6 +69,8 @@ export class ClassesController {
     private readonly quality: QualityUseCases,
     private readonly reschedules: RescheduleUseCases,
     private readonly moderation: ModerationUseCases,
+    private readonly live: LiveClassUseCases,
+    private readonly chat: ChatUseCases,
   ) {}
 
   @Get('upcoming')
@@ -99,6 +124,115 @@ export class ClassesController {
     @Body({ schema: qualityBatchSchema }) body: QualityBatch,
   ): Promise<{ accepted: number }> {
     return { accepted: await this.quality.record(actor, sessionId, body) };
+  }
+
+  /** A short token for the pre-join network check, in a throwaway room (never attendance). */
+  @Post(':id/network-test')
+  @HttpCode(200)
+  @Throttle({ default: { ttl: 60_000, limit: 6 } })
+  @ApiZodResponse(200, networkTestSchema)
+  networkTest(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+  ): Promise<NetworkTestView> {
+    return this.live.networkTest(actor, sessionId);
+  }
+
+  /** One tap on Join: how long it took and over which path (join P95, TURN share). */
+  @Post(':id/join-attempts')
+  @HttpCode(202)
+  @Throttle({ default: { ttl: 60_000, limit: 10 } })
+  @ApiZodResponse(202, z.object({ accepted: z.boolean() }))
+  async joinAttempt(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: joinAttemptSchema }) body: JoinAttemptBody,
+  ): Promise<{ accepted: boolean }> {
+    await this.live.recordJoinAttempt(actor, sessionId, body);
+    return { accepted: true };
+  }
+
+  /** The classroom's heartbeat while connected (every 30 s); a second attendance source. */
+  @Post(':id/presence')
+  @HttpCode(202)
+  @Throttle({ default: { ttl: 60_000, limit: 6 } })
+  @ApiZodResponse(202, z.object({ accepted: z.boolean() }))
+  async presence(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: presencePingSchema }) body: PresencePingBody,
+  ): Promise<{ accepted: boolean }> {
+    return { accepted: await this.live.presence(actor, sessionId, body) };
+  }
+
+  /** The Ustad ends the class for everyone; a reason is needed before the scheduled end. */
+  @Post(':id/end')
+  @HttpCode(200)
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
+  @ApiZodResponse(200, z.object({ status: sessionSchema.shape.status, finalized: z.boolean() }))
+  end(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: endClassSchema }) body: EndClassBody,
+  ): Promise<{ status: SessionView['status']; finalized: boolean }> {
+    return this.live.endClass(actor, sessionId, body);
+  }
+
+  /** Where the Ustad is in the lesson (a reference, never text); null until set. */
+  @Get(':id/reading-position')
+  @ApiZodResponse(200, readingPositionResponseSchema)
+  async readingPosition(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+  ): Promise<{ position: ReadingPositionView | null }> {
+    return { position: await this.live.readingPosition(actor, sessionId) };
+  }
+
+  /** The Ustad moves the shared reading position; the learner's reader follows live. */
+  @Put(':id/reading-position')
+  @Throttle({ default: { ttl: 60_000, limit: 60 } })
+  @ApiZodResponse(200, readingPositionSchema)
+  setReadingPosition(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: readingPositionInputSchema }) body: ReadingPositionInput,
+  ): Promise<ReadingPositionView> {
+    return this.live.setReadingPosition(actor, sessionId, body);
+  }
+
+  /** The class chat so far (text only), oldest first. */
+  @Get(':id/chat')
+  @ApiZodResponse(200, chatListSchema)
+  async chatHistory(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+  ): Promise<{ items: ChatMessageView[] }> {
+    return { items: await this.chat.list(actor, sessionId) };
+  }
+
+  /** Sends a chat message: checked, logged for moderators, then delivered into the room. */
+  @Post(':id/chat')
+  @Throttle({ default: { ttl: 60_000, limit: 30 } })
+  @ApiZodResponse(201, chatMessageSchema)
+  sendChat(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: chatSendSchema }) body: ChatSendBody,
+  ): Promise<ChatMessageView> {
+    return this.chat.send(actor, sessionId, body);
+  }
+
+  /** Disputes a final outcome (within classes.disputeWindowHours): staff review the class. */
+  @Post(':id/dispute')
+  @Idempotent()
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
+  @ApiZodResponse(201, ticketRefSchema)
+  dispute(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) sessionId: string,
+    @Body({ schema: disputeSchema }) body: DisputeBody,
+  ): Promise<TicketRef> {
+    return this.live.dispute(actor, sessionId, body);
   }
 
   @Get(':id/reschedules')

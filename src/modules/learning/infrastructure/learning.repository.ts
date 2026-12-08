@@ -3,7 +3,8 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
 
 export const assignmentInclude = {
-  lesson: { select: { title: true } },
+  lesson: { select: { title: true, sequence: true } },
+  curriculum: { select: { title: true, _count: { select: { lessons: true } } } },
 } satisfies Prisma.LessonAssignmentInclude;
 
 export type AssignmentWithLesson = Prisma.LessonAssignmentGetPayload<{
@@ -49,6 +50,16 @@ export class LearningRepository {
     return tx.lesson.findUnique({
       where: { id },
       include: { curriculum: { select: { status: true } } },
+    });
+  }
+
+  /** Mistakes recorded for a learner, newest first, with the class they were noted in. */
+  listMistakes(where: Prisma.MistakeRecordWhereInput, cursor: string | undefined, limit: number) {
+    return this.prisma.mistakeRecord.findMany({
+      where: { ...where, ...(cursor ? { id: { lt: cursor } } : {}) },
+      include: { assessment: { select: { sessionId: true, submittedAt: true, createdAt: true } } },
+      orderBy: { id: 'desc' },
+      take: limit + 1,
     });
   }
 

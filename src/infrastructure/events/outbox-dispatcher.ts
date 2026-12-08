@@ -1,5 +1,7 @@
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import { JobRunner } from '../jobs/job-runner.js';
+import { outboxHandlerFailures } from '../observability/metrics.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { EventBus } from './event-bus.js';
 
@@ -72,6 +74,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap {
         });
       } catch (error) {
         failure = error;
+        outboxHandlerFailures.inc({ type: event.type });
         this.logger.error(
           { err: error, eventId: event.id, type: event.type, handler: subscription.name },
           'Event handler failed',
@@ -98,6 +101,11 @@ export class OutboxDispatcher implements OnApplicationBootstrap {
       },
     });
     if (event.attempts >= MAX_ATTEMPTS) {
+      // Reported once, when the event gives up; each retry is only logged.
+      Sentry.captureException(failure, {
+        tags: { outboxEventType: event.type },
+        extra: { eventId: event.id },
+      });
       this.logger.error({ eventId: event.id, type: event.type }, 'Event gave up after retries');
     }
   }

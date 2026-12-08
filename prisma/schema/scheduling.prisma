@@ -58,3 +58,43 @@ model Holiday {
   @@index([startsOn])
   @@map("holidays")
 }
+
+/// Days a learner cannot attend, such as travel or exams (PRD §8). New
+/// periods skip them (classes move to later dates); classes already booked
+/// inside are listed so they can be moved.
+model LearnerTimeOff {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  studentId   String   @map("student_id") @db.Uuid
+  startsOn    DateTime @map("starts_on") @db.Date
+  endsOn      DateTime @map("ends_on") @db.Date
+  /// IANA zone the dates are written in (the learner's at the time).
+  timezone    String
+  reason      String?
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  student StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, startsOn])
+  @@map("learner_time_off")
+}
+
+/// A monthly learner's next-period class times, held so no one else books
+/// them before the renewal is issued (PRD §8). Written and released by the
+/// booking module; replaced by real sessions when the renewal is issued.
+model SlotReservation {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  bookingId String   @map("booking_id") @db.Uuid
+  teacherId String   @map("teacher_id") @db.Uuid
+  studentId String   @map("student_id") @db.Uuid
+  startsAt  DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime @map("ends_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([teacherId, startsAt])
+  @@index([studentId, startsAt])
+  @@index([bookingId])
+  @@map("slot_reservations")
+}

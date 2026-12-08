@@ -9,7 +9,7 @@ import { LIVE_STATUSES, liveStatus, type PresenceRole } from '../domain/session-
 import { SessionRepository } from '../infrastructure/session.repository.js';
 import { presence, sessionIdFromRoom } from './views.js';
 
-const HANDLED = new Set(['participant_joined', 'participant_left']);
+const HANDLED = new Set(['participant_joined', 'participant_left', 'room_finished']);
 const OBSERVER_PREFIX = 'observer-';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PARTICIPANT_ROLES: ReadonlySet<string> = new Set(['USTAD', 'STUDENT', 'GUARDIAN']);
@@ -45,6 +45,12 @@ export class LiveKitWebhookUseCase {
       return;
     }
     const sessionId = sessionIdFromRoom(event.room?.name);
+    if (sessionId && event.event === 'room_finished') {
+      // Everyone is gone: close connections whose leave webhook never came.
+      const finishedAtMs = Number(event.createdAt) * 1000;
+      await this.closeAll(sessionId, new Date(finishedAtMs > 0 ? finishedAtMs : Date.now()));
+      return;
+    }
     const participant = event.participant;
     if (!sessionId || !participant) {
       return;
@@ -88,12 +94,61 @@ export class LiveKitWebhookUseCase {
             type,
             occurredAt,
             providerEventId: eventId,
+            participantSid: participant.sid || null,
           },
         ],
         skipDuplicates: true,
       });
       await this.updateLiveStatus(tx, session, occurredAt);
     });
+  }
+
+  /**
+   * Adds a leave, at `at`, for every connection still open: after the room
+   * closed (room_finished) or after the Ustad ended the class.
+   */
+  async closeAll(sessionId: string, at: Date): Promise<number> {
+    return this.prisma.$transaction(async (tx) => {
+      const session = await this.sessions.lock(sessionId, tx);
+      if (!session) {
+        return 0;
+      }
+      const events = await tx.connectionEvent.findMany({
+        where: { sessionId, role: { not: 'OBSERVER' }, participantSid: { not: null } },
+        select: { participantSid: true, userId: true, role: true, type: true },
+      });
+      const closed = new Set(
+        events.filter((event) => event.type === 'LEFT').map((event) => event.participantSid),
+      );
+      const open = events.filter(
+        (event) => event.type === 'JOINED' && !closed.has(event.participantSid),
+      );
+      if (open.length === 0) {
+        return 0;
+      }
+      const { count } = await tx.connectionEvent.createMany({
+        data: open.map((event) => ({
+          sessionId,
+          userId: event.userId,
+          role: event.role,
+          type: 'LEFT' as const,
+          occurredAt: at,
+          providerEventId: `closed:${event.participantSid}`,
+          participantSid: event.participantSid,
+        })),
+        skipDuplicates: true,
+      });
+      await this.updateLiveStatus(tx, session, at);
+      return count;
+    });
+  }
+
+  /** Moves the live status along after joins or leaves recorded by another source. */
+  async refreshLiveStatus(tx: Tx, sessionId: string, at: Date): Promise<void> {
+    const session = await this.sessions.lock(sessionId, tx);
+    if (session) {
+      await this.updateLiveStatus(tx, session, at);
+    }
   }
 
   private async recordObserver(

@@ -1,0 +1,7 @@
+# node-exporter on each machine (private addresses). Edit per environment.
+- targets: ['10.0.0.2:9100']
+  labels: { machine: app }
+- targets: ['10.0.0.3:9100']
+  labels: { machine: db }
+- targets: ['10.0.0.4:9100']
+  labels: { machine: media }

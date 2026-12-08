@@ -14,14 +14,26 @@ import {
   AdminRefundsController,
 } from './api/admin-settlements.controller.js';
 import { EarningsController, WithdrawalsController } from './api/earnings.controller.js';
+import {
+  AdminAdjustmentsController,
+  AdminDisputesController,
+  AdminFinanceReportsController,
+  AdminUnappliedController,
+  InvoiceCreditController,
+  PayerAccountController,
+} from './api/finance-controls.controller.js';
 import { AdminInvoicesController, InvoicesController } from './api/invoices.controller.js';
 import {
   AdminPaymentAccountsController,
   PaymentAccountsController,
 } from './api/payment-accounts.controller.js';
 import { AdminPaymentsController, PaymentsController } from './api/payments.controller.js';
+import { AdjustmentsUseCases } from './application/adjustments.use-cases.js';
 import { CommissionService } from './application/commission.service.js';
 import { CouponService } from './application/coupon.service.js';
+import { CreditsService } from './application/credits.service.js';
+import { DeferredRevenue } from './application/deferred-revenue.js';
+import { DisputesUseCases } from './application/disputes.use-cases.js';
 import { EarningsService } from './application/earnings.service.js';
 import { FinanceJobs } from './application/finance.jobs.js';
 import { InvoiceService } from './application/invoice.service.js';
@@ -30,6 +42,8 @@ import { PaymentAccountsUseCases } from './application/payment-accounts.use-case
 import { PaymentsUseCases } from './application/payments.use-cases.js';
 import { PayoutsUseCases } from './application/payouts.use-cases.js';
 import { RefundsUseCases } from './application/refunds.use-cases.js';
+import { StatementsQueries } from './application/statements.queries.js';
+import { UnappliedPaymentsUseCases } from './application/unapplied.use-cases.js';
 import { FinanceFacade } from './finance.facade.js';
 import { LedgerWriter } from './infrastructure/ledger.writer.js';
 
@@ -50,6 +64,12 @@ import { LedgerWriter } from './infrastructure/ledger.writer.js';
     AdminPayoutsController,
     AdminRefundsController,
     AdminLedgerController,
+    AdminAdjustmentsController,
+    AdminDisputesController,
+    AdminUnappliedController,
+    AdminFinanceReportsController,
+    PayerAccountController,
+    InvoiceCreditController,
   ],
   providers: [
     LedgerWriter,
@@ -62,6 +82,12 @@ import { LedgerWriter } from './infrastructure/ledger.writer.js';
     RefundsUseCases,
     LedgerQueries,
     PaymentAccountsUseCases,
+    DeferredRevenue,
+    CreditsService,
+    AdjustmentsUseCases,
+    DisputesUseCases,
+    UnappliedPaymentsUseCases,
+    StatementsQueries,
     FinanceJobs,
     FinanceFacade,
   ],

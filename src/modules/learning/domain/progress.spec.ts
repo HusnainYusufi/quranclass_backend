@@ -75,6 +75,7 @@ describe('summarizeProgress (AC-23)', () => {
   it('maps lesson types to progress kinds', () => {
     expect(progressKindFor('SABAQ')).toBe('MEMORIZATION');
     expect(progressKindFor('MANZIL')).toBe('REVISION');
-    expect(progressKindFor('QAIDA_LESSON')).toBe('NAZRA');
+    expect(progressKindFor('QAIDA_LESSON')).toBeNull();
+    expect(progressKindFor('TAJWEED')).toBe('NAZRA');
   });
 });

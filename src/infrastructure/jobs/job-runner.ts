@@ -5,7 +5,9 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as Sentry from '@sentry/nestjs';
 import type { Env } from '../../config/env.js';
+import { jobDuration, jobInterval, jobLastSuccess, jobRuns } from '../observability/metrics.js';
 
 interface Job {
   readonly name: string;
@@ -39,6 +41,10 @@ export class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown 
     }
     const job: Job = { name, everyMs, run, running: false };
     this.jobs.set(name, job);
+    if (this.enabled) {
+      // Lets alerts spot a job that stopped succeeding (docs/ops/observability.md).
+      jobInterval.set({ job: name }, everyMs / 1_000);
+    }
     if (this.started) {
       this.schedule(job);
     }
@@ -85,11 +91,17 @@ export class JobRunner implements OnApplicationBootstrap, OnApplicationShutdown 
       return;
     }
     job.running = true;
+    const stopTimer = jobDuration.startTimer({ job: job.name });
     try {
       await job.run();
+      jobRuns.inc({ job: job.name, outcome: 'success' });
+      jobLastSuccess.set({ job: job.name }, Date.now() / 1_000);
     } catch (error) {
+      jobRuns.inc({ job: job.name, outcome: 'failure' });
+      Sentry.captureException(error, { tags: { job: job.name } });
       this.logger.error({ err: error, job: job.name }, 'Job failed');
     } finally {
+      stopTimer();
       job.running = false;
     }
   }

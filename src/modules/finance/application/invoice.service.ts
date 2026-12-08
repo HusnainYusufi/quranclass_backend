@@ -1,17 +1,21 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Permission } from '../../../common/auth/permissions.js';
 import type { Actor } from '../../../common/auth/principal.js';
+import { hasStaffPermission } from '../../../common/auth/staff-access.js';
 import {
   InvalidInputError,
   InvalidStateError,
   NotFoundError,
 } from '../../../common/errors/domain-error.js';
 import { type Page, toPage } from '../../../common/http/pagination.js';
+import type { Env } from '../../../config/env.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { NumberSequences } from '../../../infrastructure/numbering/number-sequences.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
+import { IdentityFacade } from '../../identity/index.js';
 import { TeachersFacade } from '../../teachers/index.js';
 import { VOIDABLE_STATUSES } from '../domain/invoice-rules.js';
 import type { InvoiceSummary, NewInvoice } from '../finance.facade.js';
@@ -29,6 +33,8 @@ const withCoupon = { coupon: { select: { code: true } } } satisfies Prisma.Invoi
 /** Invoices: created by booking through the facade, read by payers and staff. */
 @Injectable()
 export class InvoiceService {
+  private readonly staffMfaRequired: boolean;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly coupons: CouponService,
@@ -36,7 +42,11 @@ export class InvoiceService {
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
     private readonly teachers: TeachersFacade,
-  ) {}
+    private readonly identity: IdentityFacade,
+    config: ConfigService<Env, true>,
+  ) {
+    this.staffMfaRequired = config.get('STAFF_MFA_REQUIRED', { infer: true });
+  }
 
   async create(tx: Tx, input: NewInvoice): Promise<InvoiceSummary> {
     if (!Number.isSafeInteger(input.subtotalMinor) || input.subtotalMinor < 0) {
@@ -171,6 +181,14 @@ export class InvoiceService {
         ...(query.status ? { status: query.status } : {}),
         ...(query.payerId ? { payerId: query.payerId } : {}),
         ...(query.bookingId ? { bookingId: query.bookingId } : {}),
+        ...(query.q
+          ? {
+              OR: [
+                { number: { contains: query.q, mode: 'insensitive' as const } },
+                { payerId: { in: await this.identity.findUserIdsMatching(query.q) } },
+              ],
+            }
+          : {}),
       },
       query,
     );
@@ -184,7 +202,8 @@ export class InvoiceService {
     });
     if (
       !invoice ||
-      (invoice.payerId !== actor.userId && !actor.permissions.has(Permission.PaymentsVerify))
+      (invoice.payerId !== actor.userId &&
+        !hasStaffPermission(actor, this.staffMfaRequired, Permission.PaymentsVerify))
     ) {
       throw new NotFoundError('invoice-not-found', 'The invoice does not exist.');
     }

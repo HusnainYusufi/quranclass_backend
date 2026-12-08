@@ -19,6 +19,7 @@ import {
   type RequestListQuery,
   requestListQuerySchema,
 } from '../booking.contracts.js';
+import { type AcceptRequestBody, acceptRequestSchema } from '../schedule.contracts.js';
 
 const id = { schema: z.uuid() };
 
@@ -74,8 +75,9 @@ export class BookingRequestsController {
     @CurrentActor() actor: Actor,
     @Param('id', id) requestId: string,
     @CurrentClient() client: ClientMeta,
+    @Body({ schema: acceptRequestSchema }) body: AcceptRequestBody,
   ): Promise<BookingRequestView> {
-    return this.requests.accept(actor, requestId, client);
+    return this.requests.accept(actor, requestId, client, body.agreementVersion);
   }
 
   @Post(':id/decline')

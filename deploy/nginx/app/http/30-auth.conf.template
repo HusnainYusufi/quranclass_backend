@@ -1,0 +1,35 @@
+# Keycloak (sign-in, registration, password reset, account console).
+# KC_HOSTNAME is https://auth.${DOMAIN}; Keycloak trusts X-Forwarded-*.
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name auth.${DOMAIN};
+
+    include /etc/nginx/snippets/tls-origin.conf;
+    include /etc/nginx/snippets/hsts.conf;
+
+    client_max_body_size 1m;
+    limit_conn conn_ip 50;
+
+    # The master realm and its admin console stay off the internet. The
+    # quranclass realm's admin REST API stays open: the backend calls it with
+    # its service-account token.
+    location ~ ^/(admin/master|realms/master)(/|$) {
+        include /etc/nginx/snippets/keycloak-master-allowlist.conf;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://keycloak;
+    }
+
+    location = / {
+        return 302 https://www.${DOMAIN}/;
+    }
+
+    location / {
+        # Sign-in and registration forms: brute force is also limited in Keycloak.
+        limit_req zone=auth_ip burst=30 nodelay;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://keycloak;
+    }
+}

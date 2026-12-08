@@ -21,6 +21,8 @@ const withAccess = {
 export type UserWithAccess = Prisma.UserGetPayload<{ include: typeof withAccess }>;
 
 export interface ProfileUpdate {
+  readonly fullName?: string;
+  readonly avatarFileId?: string | null;
   readonly accountType?: AccountType;
   readonly onboardedAt?: Date;
   readonly dateOfBirth?: Date;
@@ -86,6 +88,11 @@ export class UserRepository {
     return tx.user.create({
       data: { ...child, accountType: 'CHILD', onboardedAt: new Date() },
     });
+  }
+
+  /** Keeps the stored email in step with Keycloak, where users change it. */
+  async setEmail(id: string, email: string): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { email } });
   }
 
   async setVerifiedPhone(id: string, phone: string, at: Date, tx: Tx): Promise<void> {

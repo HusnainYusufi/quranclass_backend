@@ -1,0 +1,17 @@
+/// Internal Ustad quality score (PRD §21), recomputed daily by the reporting
+/// module from attendance, punctuality, assessments, reviews, verified
+/// complaints, moderator evaluations and retention. Never shown to learners.
+model TeacherQualityScore {
+  teacherId  String   @id @map("teacher_id") @db.Uuid
+  /// 0 to 100; null when there is too little activity to score.
+  score      Int?     @db.SmallInt
+  /// Per-input scores (0 to 100, or null), weights and raw counts.
+  components Json
+  windowDays Int      @map("window_days") @db.SmallInt
+  /// Finalized classes in the window the score rests on.
+  sampleSize Int      @map("sample_size")
+  computedAt DateTime @map("computed_at") @db.Timestamptz(3)
+
+  @@index([score])
+  @@map("teacher_quality_scores")
+}

@@ -34,17 +34,28 @@ export function isHifz(kind: CertificateKind): boolean {
   return kind === 'HIFZ_JUZ' || kind === 'HIFZ_COMPLETE';
 }
 
-/** Approval rules: four eyes, and an academic assessment note for Hifz. */
+/**
+ * Approval rules: four eyes, and for Hifz a passed completion exam of the
+ * learner (HifzExam); the academic note then defaults to the exam result.
+ */
 export function assertApprovable(input: {
   kind: CertificateKind;
   requestedById: string;
   approverId: string;
   academicAssessment: string | undefined;
+  /** True when a PASSED Hifz exam of the same learner and kind is linked. */
+  hasPassedExam?: boolean;
 }): void {
   if (input.requestedById === input.approverId) {
     throw new InvalidStateError(
       'certificate-self-approval',
       'Someone other than the requester must approve this certificate.',
+    );
+  }
+  if (isHifz(input.kind) && !input.hasPassedExam) {
+    throw new InvalidInputError(
+      'hifz-exam-required',
+      'A Hifz certificate needs a passed Hifz completion exam of this learner.',
     );
   }
   if (isHifz(input.kind) && !input.academicAssessment) {

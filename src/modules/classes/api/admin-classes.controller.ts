@@ -12,6 +12,7 @@ import {
 import { ApiZodResponse } from '../../../common/http/api-zod-response.js';
 import type { Page } from '../../../common/http/pagination.js';
 import { AdminSessionsUseCases } from '../application/admin-sessions.use-cases.js';
+import { ChatUseCases } from '../application/chat.use-cases.js';
 import { ModerationUseCases } from '../application/moderation.use-cases.js';
 import { QualityUseCases } from '../application/quality.use-cases.js';
 import {
@@ -22,6 +23,8 @@ import {
   adminSessionPageSchema,
   adminSessionSchema,
   type AdminSessionView,
+  chatListSchema,
+  type ChatMessageView,
   liveBoardSchema,
   type LiveBoardView,
   observerTokenSchema,
@@ -45,6 +48,7 @@ export class AdminClassesController {
     private readonly moderation: ModerationUseCases,
     private readonly sessions: AdminSessionsUseCases,
     private readonly quality: QualityUseCases,
+    private readonly chat: ChatUseCases,
   ) {}
 
   /** Waiting, live, upcoming and missed classes; poll every `refreshSeconds`. */
@@ -78,6 +82,16 @@ export class AdminClassesController {
   @ApiZodResponse(200, qualitySummarySchema)
   qualitySummary(@Param('id', { schema: id }) sessionId: string): Promise<QualitySummary> {
     return this.quality.summary(sessionId);
+  }
+
+  /** The class chat log, for moderators observing or reviewing a class (PRD §11). */
+  @Get(':id/chat')
+  @RequirePermissions(Permission.ClassesMonitor)
+  @ApiZodResponse(200, chatListSchema)
+  async chatLog(
+    @Param('id', { schema: id }) sessionId: string,
+  ): Promise<{ items: ChatMessageView[] }> {
+    return { items: await this.chat.adminList(sessionId) };
   }
 
   /** Listen-only, hidden observation. The reason is logged and audited before the token is issued. */

@@ -17,6 +17,11 @@ model Ticket {
   sessionId   String?        @map("session_id") @db.Uuid
   bookingId   String?        @map("booking_id") @db.Uuid
   resolvedAt  DateTime?      @map("resolved_at") @db.Timestamptz(3)
+  /// Staff finding on a complaint (PRD §21 "verified complaints" feed the Ustad quality score).
+  complaintOutcome     ComplaintOutcome? @map("complaint_outcome")
+  complaintOutcomeNote String?           @map("complaint_outcome_note")
+  complaintOutcomeById String?           @map("complaint_outcome_by_id") @db.Uuid
+  complaintOutcomeAt   DateTime?         @map("complaint_outcome_at") @db.Timestamptz(3)
   createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -39,6 +44,12 @@ enum TicketCategory {
   REFUND
   CHILD_SAFETY
   GENERAL
+}
+
+/// Whether staff found a complaint to be substantiated.
+enum ComplaintOutcome {
+  VERIFIED
+  NOT_VERIFIED
 }
 
 enum TicketPriority {
@@ -70,4 +81,49 @@ model TicketMessage {
 
   @@index([ticketId, createdAt])
   @@map("ticket_messages")
+}
+
+/// A message from the public Contact page (PRD §4): visitors without an
+/// account. Staff with support.handle read and close them; SAFEGUARDING ones
+/// only staff with support.safeguarding.
+model ContactMessage {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  /// Human-readable, for example MSG-000123.
+  number      String            @unique
+  name        String
+  email       String
+  phone       String?
+  topic       ContactTopic
+  message     String
+  /// The language the visitor wrote in; replies and the confirmation use it.
+  locale      PreferredLanguage
+  status      ContactStatus     @default(NEW)
+  /// Keyed SHA-256 of the sender's IP, for abuse checks only; never shown.
+  ipHash      String?           @map("ip_hash")
+  userAgent   String?           @map("user_agent")
+  handledById String?           @map("handled_by_id") @db.Uuid
+  handledAt   DateTime?         @map("handled_at") @db.Timestamptz(3)
+  staffNote   String?           @map("staff_note")
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([email, createdAt])
+  @@map("contact_messages")
+}
+
+enum ContactTopic {
+  GENERAL
+  ADMISSIONS
+  PRICING
+  TEACHING
+  TECHNICAL
+  PARTNERSHIP
+  SAFEGUARDING
+}
+
+enum ContactStatus {
+  NEW
+  HANDLED
+  SPAM
 }

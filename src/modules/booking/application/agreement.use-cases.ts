@@ -3,6 +3,7 @@ import type { Actor } from '../../../common/auth/principal.js';
 import { ForbiddenError, InvalidStateError } from '../../../common/errors/domain-error.js';
 import type { ClientMeta } from '../../../common/http/client-meta.js';
 import type { Agreement, AgreementAcceptance, Booking } from '../../../generated/prisma/client.js';
+import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { ClassesFacade } from '../../classes/index.js';
 import { FinanceFacade } from '../../finance/index.js';
@@ -11,6 +12,7 @@ import { BookingRepository } from '../infrastructure/booking.repository.js';
 import { BookingQueries } from './booking.queries.js';
 import { BookingLifecycle } from './lifecycle.service.js';
 import { BookingParties, bookingNotFound, type PartyRole } from './parties.js';
+import { BookingReservations } from './reservations.service.js';
 
 /** The booking agreement (PRD §8, AC-11) and the payer's renewal switch. */
 @Injectable()
@@ -23,6 +25,8 @@ export class AgreementUseCases {
     private readonly queries: BookingQueries,
     private readonly classes: ClassesFacade,
     private readonly finance: FinanceFacade,
+    private readonly reservations: BookingReservations,
+    private readonly events: EventBus,
   ) {}
 
   async get(actor: Actor, bookingId: string): Promise<AgreementView> {
@@ -122,11 +126,34 @@ export class AgreementUseCases {
         enabled: body.enabled,
         renewalWithdrawn: withdrawn,
       });
+      // Hold next period's weekly times only while the booking renews (PRD §8).
+      await this.reservations.refresh(tx, bookingId);
+      if (!body.enabled && booking.autoRenew) {
+        await this.announceRenewalOff(tx, booking);
+      }
       if (!body.enabled) {
         await this.lifecycle.maybeComplete(tx, bookingId);
       }
     });
     return this.queries.detail(actor, bookingId);
+  }
+
+  /** Tells the Ustad and the learner that the payer turned renewal off. */
+  private async announceRenewalOff(tx: Tx, booking: Booking): Promise<void> {
+    const remaining = await this.classes.upcomingSessionsBetween(
+      { bookingId: booking.id },
+      new Date(),
+      new Date(Date.now() + 366 * 86_400_000),
+      { tx },
+    );
+    await this.events.publish(tx, 'booking.renewal_stopped', {
+      bookingId: booking.id,
+      payerId: booking.payerId,
+      teacherId: booking.teacherId,
+      studentId: booking.studentId,
+      reason: 'payer-turned-off',
+      lastClassAt: remaining.at(-1)?.startsAt.toISOString() ?? null,
+    });
   }
 
   private async withdrawUnpaidRenewal(tx: Tx, bookingId: string): Promise<boolean> {
