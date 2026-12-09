@@ -2,7 +2,9 @@ import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Permission, RequirePermissions } from '../../../common/auth/index.js';
 import { ApiZodResponse } from '../../../common/http/api-zod-response.js';
+import { InsightsQueries } from '../application/insights.queries.js';
 import { ReportsQueries } from '../application/reports.queries.js';
+import { type OverviewWithKpis, overviewWithKpisSchema } from '../insights.contracts.js';
 import {
   type ClassesReport,
   classesReportSchema,
@@ -10,8 +12,6 @@ import {
   financeReportSchema,
   type OverviewQuery,
   overviewQuerySchema,
-  overviewSchema,
-  type OverviewView,
   type RangeQuery,
   rangeQuerySchema,
   type TeachersReport,
@@ -29,12 +29,21 @@ import {
 @RequirePermissions(Permission.ReportsRead)
 @Controller('admin/reports')
 export class AdminReportsController {
-  constructor(private readonly reports: ReportsQueries) {}
+  constructor(
+    private readonly reports: ReportsQueries,
+    private readonly insights: InsightsQueries,
+  ) {}
 
   @Get('overview')
-  @ApiZodResponse(200, overviewSchema)
-  overview(@Query({ schema: overviewQuerySchema }) query: OverviewQuery): Promise<OverviewView> {
-    return this.reports.overview(query.tz);
+  @ApiZodResponse(200, overviewWithKpisSchema)
+  async overview(
+    @Query({ schema: overviewQuerySchema }) query: OverviewQuery,
+  ): Promise<OverviewWithKpis> {
+    const [overview, kpis] = await Promise.all([
+      this.reports.overview(query.tz),
+      this.insights.snapshot((tx) => this.insights.kpis(tx)),
+    ]);
+    return { ...overview, kpis };
   }
 
   @Get('finance')

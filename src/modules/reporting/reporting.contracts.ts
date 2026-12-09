@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Specialization } from '../../generated/prisma/enums.js';
 import { pageQuerySchema, pageSchema } from '../../common/http/pagination.js';
 import { timeZoneSchema } from '../../common/time/timezone.js';
 
@@ -110,6 +111,20 @@ export const classesReportSchema = z.object({
     poorShareBp: basisPoints,
     audioOnlyShareBp: basisPoints,
   }),
+  /** Classroom join telemetry: tap on Join to connected, by participants (not observers). */
+  joins: z.object({
+    attempts: count,
+    failures: count,
+    failureRateBp: basisPoints,
+    p50JoinMs: z.number().int().nullable(),
+    p95JoinMs: z.number().int().nullable(),
+    /** Connected joins whose media went through TURN. */
+    relayShareBp: basisPoints,
+    /** Connected joins that fell back to TCP. */
+    tcpShareBp: basisPoints,
+    /** Attempts whose pre-join check rated the network weak or failed. */
+    weakNetworkShareBp: basisPoints,
+  }),
 });
 export type ClassesReport = z.infer<typeof classesReportSchema>;
 
@@ -124,6 +139,7 @@ export const teachersReportQuerySchema = rangeQuerySchema.extend({
   ...pageQuerySchema.shape,
   q: z.string().trim().min(2).max(100).optional(),
   status: z.enum(TEACHER_REPORT_STATUSES).optional(),
+  specialization: z.enum(Specialization).optional(),
 });
 export type TeachersReportQuery = z.infer<typeof teachersReportQuerySchema>;
 
@@ -144,6 +160,8 @@ export const teacherReportRowSchema = z.object({
   /** Right now: */
   pendingBalanceMinor: z.number().int(),
   availableBalanceMinor: z.number().int(),
+  /** Stored 90-day quality score (0–100); null before enough classes or the first run. */
+  qualityScore: z.int().nullable(),
 });
 export type TeacherReportRow = z.infer<typeof teacherReportRowSchema>;
 

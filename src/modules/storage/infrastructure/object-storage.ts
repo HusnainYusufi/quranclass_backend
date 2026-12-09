@@ -117,6 +117,18 @@ export class ObjectStorage implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** @returns null when the object does not exist. */
+  /** Whether the bucket answers, for the admin integrations page. */
+  async ping(): Promise<boolean> {
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }), {
+        abortSignal: AbortSignal.timeout(5_000),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async head(key: string): Promise<StoredObject | null> {
     try {
       const result = await this.client.send(
@@ -155,6 +167,20 @@ export class ObjectStorage implements OnApplicationBootstrap, OnModuleDestroy {
         }
       }
       return { head: Buffer.concat(headChunks), sha256: hash.digest('hex'), sizeBytes };
+    });
+  }
+
+  /** The object's bytes as a stream, for the malware scanner. */
+  async openStream(key: string): Promise<Readable> {
+    return this.call('open object', async () => {
+      const result = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      const body = result.Body as Readable | undefined;
+      if (!body) {
+        throw new Error('Empty object body');
+      }
+      return body;
     });
   }
 

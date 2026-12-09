@@ -13,13 +13,17 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
+import { addDays, utcToZoned } from '../../../common/time/zoned.js';
+import { SettingsFacade } from '../../settings/index.js';
 import {
+  canUstadCorrect,
   DRAFTABLE_SESSION_STATUSES,
   missingForSubmission,
   SUBMITTABLE_SESSION_STATUSES,
 } from '../domain/assessment-policy.js';
-import { progressKindFor } from '../domain/progress.js';
+import { progressKindFor, skillFor } from '../domain/progress.js';
 import { rangeProblem } from '../domain/quran.js';
+import { cycleFor, trackCovers } from '../domain/revision.js';
 import {
   type AssessmentWithMistakes,
   LearningRepository,
@@ -29,6 +33,7 @@ import type {
   AdminAssessmentView,
   AssessmentBody,
   AssessmentCorrectionBody,
+  AssessmentRevisionView,
   AssessmentView,
 } from '../learning.contracts.js';
 import { classNotFound, LearningAccess, type SessionAccess } from './learning-access.js';
@@ -50,6 +55,10 @@ const REVISABLE_FIELDS = [
   'completedSurah',
   'completedFromAyah',
   'completedToAyah',
+  'qaidaLesson',
+  'qaidaPage',
+  'exercise',
+  'tajweedTopic',
   'result',
   'homework',
   'nextLesson',
@@ -66,6 +75,7 @@ export class AssessmentUseCases {
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
     private readonly names: LearningNames,
+    private readonly settings: SettingsFacade,
   ) {}
 
   /** Ustad, learner or guardian (submitted only) and reading staff. */
@@ -75,7 +85,41 @@ export class AssessmentUseCases {
     if (!assessment || (access.role === 'LEARNER' && assessment.status !== 'SUBMITTED')) {
       throw assessmentNotFound();
     }
-    return toAssessmentView(assessment, this.seesSupervisorNotes(actor));
+    return toAssessmentView(
+      assessment,
+      this.seesSupervisorNotes(actor),
+      await this.correctionDays(),
+    );
+  }
+
+  /** The audited corrections of a submitted assessment, newest first (Ustad and staff). */
+  async revisions(actor: Actor, sessionId: string): Promise<{ items: AssessmentRevisionView[] }> {
+    const access = await this.access.forSession(actor, sessionId);
+    if (access.role === 'LEARNER') {
+      throw assessmentNotFound();
+    }
+    const assessment = await this.repository.findAssessmentForSession(sessionId);
+    if (!assessment) {
+      throw assessmentNotFound();
+    }
+    const rows = await this.prisma.assessmentRevision.findMany({
+      where: { assessmentId: assessment.id },
+      orderBy: { revision: 'desc' },
+    });
+    const names = await this.names.users(rows.map((row) => row.editedById));
+    return {
+      items: rows.map((row) => ({
+        revision: row.revision,
+        reason: row.reason,
+        editedById: row.editedById,
+        editedByName: names.get(row.editedById) ?? null,
+        previous:
+          row.previous && typeof row.previous === 'object' && !Array.isArray(row.previous)
+            ? (row.previous as Record<string, unknown>)
+            : {},
+        createdAt: row.createdAt,
+      })),
+    };
   }
 
   /** `PUT /classes/:id/assessment`: create or update the draft. */
@@ -117,6 +161,7 @@ export class AssessmentUseCases {
         result: draft.result,
         lessonType: draft.lessonType,
         hasCompletedRange: draft.completedSurah !== null,
+        hasQaidaLesson: draft.qaidaLesson !== null,
       });
       if (missing.length > 0) {
         throw new InvalidInputError('assessment-incomplete', 'Complete the assessment first.', {
@@ -132,6 +177,8 @@ export class AssessmentUseCases {
         throw changedMeanwhile();
       }
       await this.writeProgress(draft, tx);
+      await this.writeSkill(draft, tx);
+      await this.advanceRevision(draft, access.teacher?.timezone ?? 'UTC', now, tx);
       if (draft.assignmentId && draft.result === 'PASSED') {
         await tx.lessonAssignment.updateMany({
           where: { id: draft.assignmentId, status: 'ASSIGNED' },
@@ -186,11 +233,20 @@ export class AssessmentUseCases {
         'Edit the draft instead; corrections apply to submitted assessments.',
       );
     }
+    const correctionDays = await this.correctionDays();
+    if (!reviewer && !canUstadCorrect(assessment.submittedAt, correctionDays, new Date())) {
+      throw new InvalidStateError(
+        'assessment-correction-window-closed',
+        'The time to correct this assessment has passed. Ask an academic supervisor.',
+        { days: correctionDays },
+      );
+    }
     const next = { ...assessment, ...stripUndefined(fields) };
     const missing = missingForSubmission({
       result: next.result,
       lessonType: next.lessonType,
       hasCompletedRange: next.completedSurah !== null,
+      hasQaidaLesson: next.qaidaLesson !== null,
     });
     if (missing.length > 0) {
       throw new InvalidInputError(
@@ -224,6 +280,8 @@ export class AssessmentUseCases {
       const updated = await tx.assessment.findUniqueOrThrow({ where: { id: assessment.id } });
       await tx.progressRecord.deleteMany({ where: { assessmentId: assessment.id } });
       await this.writeProgress(updated, tx);
+      await tx.skillRecord.deleteMany({ where: { assessmentId: assessment.id } });
+      await this.writeSkill(updated, tx);
       await this.record(actor, 'assessment.corrected', assessment.id, tx, {
         sessionId,
         revision: assessment.revision + 1,
@@ -261,6 +319,7 @@ export class AssessmentUseCases {
     return toAssessmentView(
       (await this.repository.findAssessmentForSession(sessionId)) ?? assessment,
       true,
+      await this.correctionDays(),
     );
   }
 
@@ -275,10 +334,13 @@ export class AssessmentUseCases {
       query.limit,
     );
     const page = toPage(rows, query.limit);
-    const names = await this.names.parties(page.items);
+    const [names, days] = await Promise.all([
+      this.names.parties(page.items),
+      this.correctionDays(),
+    ]);
     return {
       items: page.items.map((row) => ({
-        ...toAssessmentView(row, true),
+        ...toAssessmentView(row, true, days),
         teacherName: names.teachers.get(row.teacherId) ?? null,
         studentName: names.students.get(row.studentId) ?? null,
       })),
@@ -291,9 +353,12 @@ export class AssessmentUseCases {
     if (!assessment) {
       throw assessmentNotFound();
     }
-    const names = await this.names.parties([assessment]);
+    const [names, days] = await Promise.all([
+      this.names.parties([assessment]),
+      this.correctionDays(),
+    ]);
     return {
-      ...toAssessmentView(assessment, true),
+      ...toAssessmentView(assessment, true, days),
       teacherName: names.teachers.get(assessment.teacherId) ?? null,
       studentName: names.students.get(assessment.studentId) ?? null,
     };
@@ -334,7 +399,13 @@ export class AssessmentUseCases {
     } else {
       const assignment = await tx.lessonAssignment.findUnique({
         where: { sessionId: access.session.id },
-        select: { id: true, lessonType: true },
+        select: {
+          id: true,
+          lessonType: true,
+          qaidaLesson: true,
+          qaidaPage: true,
+          tajweedTopic: true,
+        },
       });
       saved = await tx.assessment.create({
         data: {
@@ -344,6 +415,9 @@ export class AssessmentUseCases {
           studentId: access.session.studentId,
           teacherId: access.session.teacherId,
           lessonType: data.lessonType ?? assignment?.lessonType ?? null,
+          qaidaLesson: data.qaidaLesson ?? assignment?.qaidaLesson ?? null,
+          qaidaPage: data.qaidaPage ?? assignment?.qaidaPage ?? null,
+          tajweedTopic: data.tajweedTopic ?? assignment?.tajweedTopic ?? null,
         },
       });
       await this.events.publish(tx, 'assessment.status_changed', {
@@ -373,9 +447,11 @@ export class AssessmentUseCases {
     tx: Tx,
   ): Promise<void> {
     const { completedSurah, completedFromAyah, completedToAyah, lessonType } = assessment;
+    const kind = lessonType ? progressKindFor(lessonType) : null;
     if (
       assessment.result !== 'PASSED' ||
       !lessonType ||
+      !kind ||
       completedSurah === null ||
       completedFromAyah === null ||
       completedToAyah === null
@@ -387,12 +463,88 @@ export class AssessmentUseCases {
         studentId: assessment.studentId,
         assessmentId: assessment.id,
         teacherId: assessment.teacherId,
-        kind: progressKindFor(lessonType),
+        kind,
+        lessonType,
         surahNumber: completedSurah,
         fromAyah: completedFromAyah,
         toAyah: completedToAyah,
       },
     });
+  }
+
+  /** A Qaida lesson or Tajweed topic practised or mastered (PRD §13, §15). */
+  private async writeSkill(
+    assessment: {
+      id: string;
+      studentId: string;
+      teacherId: string;
+      result: AssessmentView['result'];
+      lessonType: AssessmentView['lessonType'];
+      qaidaLesson: number | null;
+      tajweedTopic: string | null;
+    },
+    tx: Tx,
+  ): Promise<void> {
+    const skill = skillFor(assessment);
+    if (!skill) {
+      return;
+    }
+    await tx.skillRecord.create({
+      data: {
+        studentId: assessment.studentId,
+        assessmentId: assessment.id,
+        teacherId: assessment.teacherId,
+        ...skill,
+      },
+    });
+  }
+
+  /**
+   * A passed Sabqi, Manzil or Dohrai lesson moves the due date of every
+   * matching revision track its range touches (PRD §13, §15).
+   */
+  private async advanceRevision(
+    assessment: {
+      studentId: string;
+      result: AssessmentView['result'];
+      lessonType: AssessmentView['lessonType'];
+      completedSurah: number | null;
+      completedFromAyah: number | null;
+      completedToAyah: number | null;
+    },
+    timeZone: string,
+    now: Date,
+    tx: Tx,
+  ): Promise<void> {
+    const cycle = cycleFor(assessment.lessonType);
+    const { completedSurah, completedFromAyah, completedToAyah } = assessment;
+    if (
+      assessment.result !== 'PASSED' ||
+      !cycle ||
+      completedSurah === null ||
+      completedFromAyah === null ||
+      completedToAyah === null
+    ) {
+      return;
+    }
+    const range = { surah: completedSurah, fromAyah: completedFromAyah, toAyah: completedToAyah };
+    const tracks = await tx.revisionTrack.findMany({
+      where: { studentId: assessment.studentId, cycle, active: true },
+    });
+    const today = utcToZoned(now, timeZone).date;
+    for (const track of tracks.filter((candidate) => trackCovers(candidate, range))) {
+      await tx.revisionTrack.update({
+        where: { id: track.id },
+        data: {
+          lastRevisedAt: now,
+          nextDueOn: new Date(`${addDays(today, track.intervalDays)}T00:00:00Z`),
+        },
+      });
+    }
+  }
+
+  private correctionDays(): Promise<number> {
+    return this.settings.get('learning.assessmentCorrectionDays');
   }
 
   private seesSupervisorNotes(actor: Actor): boolean {
@@ -404,7 +556,11 @@ export class AssessmentUseCases {
     if (!assessment) {
       throw assessmentNotFound();
     }
-    return toAssessmentView(assessment, this.seesSupervisorNotes(actor));
+    return toAssessmentView(
+      assessment,
+      this.seesSupervisorNotes(actor),
+      await this.correctionDays(),
+    );
   }
 
   private record(

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const API = 'http://localhost:4000/api/v1';
+const API = process.env.API ?? 'http://localhost:4000/api/v1';
 // The API's log file, read for dev OTP codes (MAIL/SMS log adapters).
 const LOG = process.env.API_LOG ?? 'api.log';
 const KC_LOGIN = new URL('./kc-login.mjs', import.meta.url).pathname;
@@ -38,6 +38,13 @@ function lastOtp() {
   return matches.at(-1)?.[1];
 }
 
+/** Sign-up order is email, then phone, then profile (PRD §5): verify the phone first. */
+async function verifyPhone(tok, phone) {
+  await call(tok, 'POST', '/me/phone/verification', { phone }, 202);
+  await new Promise((r) => setTimeout(r, 300)); // let the log adapter write the code
+  return (await call(tok, 'POST', '/me/phone/verification/confirm', { code: lastOtp() })).json;
+}
+
 const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
 const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 2)]);
 const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(300, 3)]);
@@ -53,10 +60,24 @@ const adminMe = (await call(admin, 'GET', '/me')).json;
 console.log('    roles', adminMe.roles, 'permissions', adminMe.permissions.length, 'onboarded', adminMe.onboarded);
 await call(ustad, 'GET', '/admin/teacher-applications', undefined, 403);
 
+console.log('\n== Phone OTP (before onboarding)');
+await call(ustad, 'POST', '/me/phone/verification', { phone: '+92 300 1234567' }, 202);
+await call(ustad, 'POST', '/me/phone/verification', { phone: '+923001234567' }, 429);
+await call(ustad, 'POST', '/me/phone/verification/confirm', { code: '000000' === lastOtp() ? '111111' : '000000' }, 400);
+const phoneMe = (await call(ustad, 'POST', '/me/phone/verification/confirm', { code: lastOtp() })).json;
+console.log('    phone', phoneMe.phone, 'verified', phoneMe.phoneVerified);
+
 console.log('\n== Onboarding');
 const common = { country: 'PK', preferredLanguage: 'ur', timezone: 'Asia/Karachi', acceptTerms: true, acceptPrivacy: true, acceptMonitoring: true };
-await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2014-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' } }, 400);
-await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2014-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' }, guardian: { fullName: 'Ali Raza', email: 'ali@example.com', phone: '+923001112233', relation: 'FATHER' } });
+// Without a verified phone, sign-up stops at the phone step.
+await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2012-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' }, guardian: { fullName: 'Ali Raza', email: 'ali@example.com', phone: '+923001112233', relation: 'FATHER' } }, 409);
+await verifyPhone(minor, '+923001110003');
+await verifyPhone(student, '+923001110001');
+await verifyPhone(parent, '+923001110002');
+// Under the minimum self-registration age (students.minSelfRegistrationAge, 13 by default).
+await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2020-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' }, guardian: { fullName: 'Ali Raza', email: 'ali@example.com', phone: '+923001112233', relation: 'FATHER' } }, 400);
+await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2012-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' } }, 400);
+await call(minor, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '2012-03-01', learner: { learningObjective: 'QAIDA', currentLevel: 'BEGINNER' }, guardian: { fullName: 'Ali Raza', email: 'ali@example.com', phone: '+923001112233', relation: 'FATHER' } });
 const studentMe = (await call(student, 'POST', '/me/onboarding', { ...common, accountType: 'STUDENT', dateOfBirth: '1995-05-10', learner: { learningObjective: 'TAJWEED', currentLevel: 'INTERMEDIATE' } })).json;
 console.log('    student roles', studentMe.roles, 'onboarded', studentMe.onboarded);
 await call(student, 'POST', '/me/onboarding', { ...common, accountType: 'PARENT', dateOfBirth: '1995-05-10' }, 409);
@@ -66,12 +87,28 @@ console.log('    child', child.fullName, child.id);
 await call(student, 'GET', '/me/children', undefined, 403);
 await call(ustad, 'POST', '/me/onboarding', { ...common, accountType: 'USTAD_APPLICANT', dateOfBirth: '1988-07-15', city: 'Lahore', gender: 'MALE' });
 
-console.log('\n== Phone OTP');
-await call(ustad, 'POST', '/me/phone/verification', { phone: '+92 300 1234567' }, 202);
-await call(ustad, 'POST', '/me/phone/verification', { phone: '+923001234567' }, 429);
-await call(ustad, 'POST', '/me/phone/verification/confirm', { code: '000000' === lastOtp() ? '111111' : '000000' }, 400);
-const phoneMe = (await call(ustad, 'POST', '/me/phone/verification/confirm', { code: lastOtp() })).json;
-console.log('    phone', phoneMe.phone, 'verified', phoneMe.phoneVerified);
+console.log('\n== Guardian confirmation for a minor (PRD §5, §28)');
+let guardianView = (await call(minor, 'GET', '/me/guardian')).json;
+console.log('    status', guardianView.status, 'request', guardianView.request?.state, 'email', guardianView.guardian?.emailHint);
+await call(minor, 'POST', '/me/guardian/resend', undefined, 429);
+await call(minor, 'PUT', '/me/guardian', { fullName: 'Ayesha Malik', email: 'minor.test@quranclass.local', phone: '+923001112244', relation: 'MOTHER' }, 400);
+guardianView = (await call(minor, 'PUT', '/me/guardian', { fullName: 'Ayesha Malik', email: 'parent.test@quranclass.local', phone: '+923001112244', relation: 'MOTHER' })).json;
+console.log('    new guardian', guardianView.guardian?.fullName, guardianView.request?.state);
+const pending = (await call(parent, 'GET', '/me/guardian-requests')).json;
+console.log('    parent sees', pending.length, 'request(s)');
+await call(student, 'GET', '/me/guardian-requests').then((r) => console.log('    student sees', r.json.length));
+const guardianRequest = pending.at(-1);
+if (guardianRequest) {
+  await call(student, 'POST', `/me/guardian-requests/${guardianRequest.id}/confirm`, undefined, 404);
+  const decided = (await call(parent, 'POST', `/me/guardian-requests/${guardianRequest.id}/confirm`)).json;
+  console.log('    decided', decided.state);
+}
+const minorMe = (await call(minor, 'GET', '/me')).json;
+console.log('    minor guardianConsent', minorMe.guardianConsent);
+const parentChildren = (await call(parent, 'GET', '/me/children')).json;
+console.log('    parent children', parentChildren.map((c) => `${c.fullName}${c.hasLogin ? ' (own login)' : ''}`));
+await call(null, 'GET', '/guardian-consents/not-a-token', undefined, 404);
+await call(null, 'GET', '/guardian-consents/00000000-0000-7000-8000-000000000000.' + '0'.repeat(64), undefined, 404);
 
 console.log('\n== Ustad application');
 const app = (await call(ustad, 'POST', '/teacher-applications', { displayName: 'Ustad Ahmad Raza', gender: 'MALE' }, 201)).json;

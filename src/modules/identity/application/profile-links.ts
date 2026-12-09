@@ -8,6 +8,8 @@ export interface ProfileLinks {
   guardedStudentIds: string[];
   /** The user's Ustad profile, if any. */
   teacherProfileId: string | null;
+  /** Guardian confirmation state of the user's own learner profile, if any (PRD §5). */
+  guardianConsent: 'NOT_REQUIRED' | 'PENDING' | 'GRANTED' | 'DECLINED' | null;
 }
 
 /** Answers the links one module owns; fields it does not own are left out. */
@@ -31,6 +33,7 @@ export class ProfileLinksRegistry {
       studentProfileId: null,
       guardedStudentIds: [],
       teacherProfileId: null,
+      guardianConsent: null,
     };
     for (const part of parts) {
       Object.assign(links, part);

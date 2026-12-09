@@ -7,6 +7,20 @@ src/generated/
 .env
 .env.*
 !.env.example
+!.env.staging.example
+!.env.production.example
+
+# Deployment secrets and rendered files (docs/ops/deployment.md)
+deploy/env/*
+!deploy/env/*.example
+!deploy/env/README.md
+!deploy/env/alertmanager/
+deploy/env/alertmanager/*
+!deploy/env/alertmanager/README.md
+deploy/keycloak/rendered/
+deploy/livekit/rendered/
+deploy/tls/*
+!deploy/tls/README.md
 
 .DS_Store
 *.log

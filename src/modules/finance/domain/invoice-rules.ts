@@ -25,3 +25,40 @@ export function refundableMinor(
 ): number {
   return Math.max(0, totalMinor - refundedMinor - pendingRefundsMinor);
 }
+
+/** Money figures of an invoice that limit what can go back to the payer. */
+export interface ReturnableInvoice {
+  readonly totalMinor: number;
+  readonly refundedMinor: number;
+  readonly creditAppliedMinor: number;
+  readonly creditReturnedMinor: number;
+}
+
+/**
+ * Value that can still go back to the payer, as cash or credit: the total
+ * minus cash refunds, credit already returned and refunds awaiting payment.
+ */
+export function returnableMinor(invoice: ReturnableInvoice, pendingRefundsMinor: number): number {
+  return Math.max(
+    0,
+    invoice.totalMinor - invoice.refundedMinor - invoice.creditReturnedMinor - pendingRefundsMinor,
+  );
+}
+
+/**
+ * Cash that can still be refunded: only what was paid in cash (not with
+ * class credit) can go back as cash, and never more than is returnable.
+ */
+export function cashRefundableMinor(
+  invoice: ReturnableInvoice,
+  pendingRefundsMinor: number,
+): number {
+  const cashPaid = invoice.totalMinor - invoice.creditAppliedMinor;
+  return Math.max(
+    0,
+    Math.min(
+      cashPaid - invoice.refundedMinor - pendingRefundsMinor,
+      returnableMinor(invoice, pendingRefundsMinor),
+    ),
+  );
+}

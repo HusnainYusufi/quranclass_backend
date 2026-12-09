@@ -178,6 +178,8 @@ export const adminBookingListQuerySchema = pageQuerySchema.extend({
   status: z.enum(BookingStatus).optional(),
   teacherId: z.uuid().optional(),
   studentId: z.uuid().optional(),
+  /** Names, emails, phones and reference numbers (PRD §18 searchable tables). */
+  q: z.string().trim().min(2).max(100).optional(),
 });
 export type AdminBookingListQuery = z.infer<typeof adminBookingListQuerySchema>;
 
@@ -295,15 +297,30 @@ export const cancellationPreviewSchema = z.object({
   /** Classes cancelled from this time; earlier ones stay due. */
   cutoff: z.iso.datetime(),
   estimatedSessions: z.int(),
+  /** Value of the paid classes that will not happen, before any fee. */
   estimatedRefundMinor: z.int(),
   refundableBalanceMinor: z.int(),
+  /** The fee rate the booking's agreement fixed (`cancellation.feeBasisPoints`). */
+  feeBasisPoints: z.int(),
+  /** Fee kept from the estimated refund; 0 when the Ustad's side or the platform is at fault. */
+  estimatedFeeMinor: z.int(),
+  /** The most that can go back in cash; the rest can only return as class credit. */
+  cashRefundableMinor: z.int(),
   currency: z.string(),
 });
 export type CancellationPreview = z.infer<typeof cancellationPreviewSchema>;
 
 export const approveCancellationSchema = z.object({
-  /** Overrides the calculated refund. */
+  /**
+   * Overrides the cash refund. Without overrides the value of the cancelled
+   * classes, less the fee, goes back in cash as far as cash was paid and the
+   * rest as class credit.
+   */
   refundMinor: z.int().min(0).max(100_000_000).optional(),
+  /** Overrides the value returned as class credit (PRD §20 "refund or credit"). */
+  creditMinor: z.int().min(0).max(100_000_000).optional(),
+  /** Staff waive the cancellation fee. */
+  waiveFee: z.boolean().optional(),
   note: z.string().trim().max(2000).optional(),
 });
 export type ApproveCancellationBody = z.infer<typeof approveCancellationSchema>;

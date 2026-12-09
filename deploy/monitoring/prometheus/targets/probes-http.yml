@@ -1,0 +1,6 @@
+# Public URLs probed through Cloudflare, as visitors see them. Replace the domain.
+- targets:
+    - https://www.quranclass.example/en
+    - https://api.quranclass.example/health/ready
+    - https://auth.quranclass.example/realms/quranclass/.well-known/openid-configuration
+    - https://rtc.quranclass.example/

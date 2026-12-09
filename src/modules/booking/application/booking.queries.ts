@@ -5,6 +5,7 @@ import { toIsoDate } from '../../../common/time/zoned.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { ClassesFacade } from '../../classes/index.js';
 import { FinanceFacade, type InvoiceSummary } from '../../finance/index.js';
+import { IdentityFacade } from '../../identity/index.js';
 import { StudentsFacade } from '../../students/index.js';
 import type {
   AdminBookingListQuery,
@@ -32,6 +33,7 @@ export class BookingQueries {
     private readonly students: StudentsFacade,
     private readonly classes: ClassesFacade,
     private readonly finance: FinanceFacade,
+    private readonly identity: IdentityFacade,
   ) {}
 
   /** Requests the caller sent, or sent for a learner they act for. */
@@ -103,12 +105,27 @@ export class BookingQueries {
     );
   }
 
-  adminBookings(query: AdminBookingListQuery): Promise<Page<BookingSummaryView>> {
+  async adminBookings(query: AdminBookingListQuery): Promise<Page<BookingSummaryView>> {
+    const userIds = query.q ? await this.identity.findUserIdsMatching(query.q) : [];
     return this.bookingPage(
       {
         ...(query.status ? { status: query.status } : {}),
         ...(query.teacherId ? { teacherId: query.teacherId } : {}),
         ...(query.studentId ? { studentId: query.studentId } : {}),
+        ...(query.q
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { payerId: { in: userIds } },
+                    { student: { userId: { in: userIds } } },
+                    { teacher: { userId: { in: userIds } } },
+                    { teacher: { displayName: { contains: query.q, mode: 'insensitive' } } },
+                  ],
+                },
+              ],
+            }
+          : {}),
       },
       query.cursor,
       query.limit,

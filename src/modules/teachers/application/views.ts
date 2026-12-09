@@ -97,6 +97,7 @@ export function toApplicationView(app: FullApplication): ApplicationView {
           durationMinutes: upcoming.durationMinutes,
           mode: upcoming.mode,
           meetingUrl: upcoming.meetingUrl,
+          location: upcoming.location,
           status: upcoming.status,
         }
       : null,
@@ -120,6 +121,7 @@ export function toInterviewView(
     durationMinutes: interview.durationMinutes,
     mode: interview.mode,
     meetingUrl: interview.meetingUrl,
+    location: interview.location,
     status: interview.status,
     cancelReason: interview.cancelReason,
     assessment: assessment
@@ -231,6 +233,8 @@ export function toOwnProfile(teacher: TeacherProfile, agreementVersion: string):
 export interface CardContext {
   readonly apiPublicUrl: string;
   readonly trialEnabled: boolean;
+  /** With reviews switched off, ratings are not shown (PRD §15 feature flag). */
+  readonly reviewsEnabled: boolean;
 }
 
 export function toCard(teacher: TeacherProfile, context: CardContext): TeacherCard {
@@ -253,10 +257,10 @@ export function toCard(teacher: TeacherProfile, context: CardContext): TeacherCa
     rank,
     rating: {
       average:
-        teacher.ratingCount > 0
+        context.reviewsEnabled && teacher.ratingCount > 0
           ? Math.round((teacher.ratingSum * 10) / teacher.ratingCount) / 10
           : null,
-      count: teacher.ratingCount,
+      count: context.reviewsEnabled ? teacher.ratingCount : 0,
     },
     completedClasses: teacher.completedClasses,
     activeStudents: teacher.activeStudents,
@@ -291,12 +295,14 @@ export function toAdminInterviewView(
     assessment: InterviewAssessment | null;
     application: Pick<TeacherApplication, 'teacherId' | 'displayName' | 'status'>;
   },
+  interviewerName: string | null = null,
 ): AdminInterviewView {
   return {
     ...toInterviewView(interview),
     teacherId: interview.application.teacherId,
     applicantName: interview.application.displayName,
     applicationStatus: interview.application.status,
+    interviewerName,
   };
 }
 

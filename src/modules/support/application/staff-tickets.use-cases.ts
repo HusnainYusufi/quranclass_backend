@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import type { Actor } from '../../../common/auth/principal.js';
 import { Permission } from '../../../common/auth/permissions.js';
-import { InvalidInputError } from '../../../common/errors/domain-error.js';
+import {
+  DomainError,
+  InvalidInputError,
+  InvalidStateError,
+} from '../../../common/errors/domain-error.js';
 import { type Page, toPage } from '../../../common/http/pagination.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
@@ -10,12 +14,16 @@ import { IdentityFacade } from '../../identity/index.js';
 import { StorageFacade } from '../../storage/index.js';
 import { isSafeguarding, resolvedAtFor, statusAfterStaffMessage } from '../domain/ticket-rules.js';
 import { TicketRepository } from '../infrastructure/ticket.repository.js';
-import type {
-  StaffMessageBody,
-  StaffTicketDetailView,
-  StaffTicketsQuery,
-  StaffTicketSummaryView,
-  UpdateTicketBody,
+import {
+  COMPLAINT_CATEGORIES,
+  type BulkTicketsBody,
+  type BulkTicketsResultView,
+  type ComplaintOutcomeBody,
+  type StaffMessageBody,
+  type StaffTicketDetailView,
+  type StaffTicketsQuery,
+  type StaffTicketSummaryView,
+  type UpdateTicketBody,
 } from '../support.contracts.js';
 import { TicketsService } from './tickets.service.js';
 import { toTicketDetail, toTicketSummary } from './views.js';
@@ -52,6 +60,15 @@ export class StaffTicketsUseCases {
           : query.assignee
             ? { assigneeId: query.assignee }
             : {}),
+      ...(query.q
+        ? {
+            OR: [
+              { number: { contains: query.q, mode: 'insensitive' } },
+              { subject: { contains: query.q, mode: 'insensitive' } },
+              { requesterId: { in: await this.identity.findUserIdsMatching(query.q) } },
+            ],
+          }
+        : {}),
     };
     const rows = await this.tickets.list(where, query.cursor, query.limit);
     const page = toPage(rows, query.limit);
@@ -168,6 +185,78 @@ export class StaffTicketsUseCases {
     return this.detail(ticketId);
   }
 
+  /**
+   * Resolves, closes or takes several tickets. Each goes through the same
+   * checks as a single update, so one refusal does not stop the rest.
+   */
+  async bulk(actor: Actor, body: BulkTicketsBody): Promise<BulkTicketsResultView> {
+    const change: UpdateTicketBody =
+      body.action === 'assign_me'
+        ? { assigneeId: actor.userId }
+        : { status: body.action === 'close' ? 'CLOSED' : 'RESOLVED' };
+    const results: BulkTicketsResultView['results'] = [];
+    for (const ticketId of body.ids) {
+      try {
+        await this.update(actor, ticketId, change);
+        results.push({ id: ticketId, ok: true, code: null });
+      } catch (error) {
+        if (!(error instanceof DomainError)) {
+          throw error;
+        }
+        results.push({ id: ticketId, ok: false, code: error.code });
+      }
+    }
+    return { results };
+  }
+
+  /**
+   * Records whether a complaint about an Ustad was substantiated. Verified
+   * complaints lower the Ustad's internal quality score (PRD §21).
+   */
+  async setComplaintOutcome(
+    actor: Actor,
+    ticketId: string,
+    body: ComplaintOutcomeBody,
+  ): Promise<StaffTicketDetailView> {
+    const ticket = await this.service.loadForStaff(actor, ticketId);
+    if (!(COMPLAINT_CATEGORIES as readonly string[]).includes(ticket.category)) {
+      throw new InvalidStateError(
+        'ticket-not-a-complaint',
+        'Only complaints about an Ustad or child-safety reports take a finding.',
+      );
+    }
+    if (body.outcome !== null && !body.note) {
+      throw new InvalidInputError(
+        'complaint-note-required',
+        'Say briefly what the finding rests on.',
+      );
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ticket.update({
+        where: { id: ticketId },
+        data:
+          body.outcome === null
+            ? {
+                complaintOutcome: null,
+                complaintOutcomeNote: null,
+                complaintOutcomeById: null,
+                complaintOutcomeAt: null,
+              }
+            : {
+                complaintOutcome: body.outcome,
+                complaintOutcomeNote: body.note ?? null,
+                complaintOutcomeById: actor.userId,
+                complaintOutcomeAt: new Date(),
+              },
+      });
+      await this.service.record(actor, 'ticket.complaint_outcome', ticketId, tx, {
+        from: ticket.complaintOutcome,
+        to: body.outcome,
+      });
+    });
+    return this.detail(ticketId);
+  }
+
   async attachmentUrl(actor: Actor, ticketId: string, fileId: string): Promise<string> {
     const ticket = await this.service.loadForStaff(actor, ticketId);
     return this.service.attachmentUrl(actor, ticket, fileId, true);
@@ -219,6 +308,14 @@ export class StaffTicketsUseCases {
         phone: requester?.phone ?? null,
       },
       assigneeName: ticket.assigneeId ? (names.get(ticket.assigneeId) ?? null) : null,
+      complaint: ticket.complaintOutcome
+        ? {
+            outcome: ticket.complaintOutcome,
+            note: ticket.complaintOutcomeNote,
+            decidedById: ticket.complaintOutcomeById,
+            decidedAt: ticket.complaintOutcomeAt?.toISOString() ?? null,
+          }
+        : null,
       requesterId: ticket.requesterId,
       requesterName: requester?.fullName ?? null,
     };

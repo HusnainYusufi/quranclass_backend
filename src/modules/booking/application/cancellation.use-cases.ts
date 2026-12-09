@@ -29,13 +29,16 @@ import type {
   RejectCancellationBody,
 } from '../booking.contracts.js';
 import {
-  allocateRefund,
+  allocateReturns,
   cancellationCutoff,
+  cancellationFee,
+  cashRefundableBalance,
   type PaidPeriod,
   refundableBalance,
   refundForCancelledSessions,
 } from '../domain/money.js';
 import { BookingRepository } from '../infrastructure/booking.repository.js';
+import { AgreementTermsService } from './agreement-terms.service.js';
 import { BookingLifecycle } from './lifecycle.service.js';
 import { BookingParties, bookingNotFound, cancellationNotFound } from './parties.js';
 import { BookingViews, toCancellationView } from './views.js';
@@ -64,6 +67,7 @@ export class CancellationUseCases {
     private readonly teachers: TeachersFacade,
     private readonly settings: SettingsFacade,
     private readonly events: EventBus,
+    private readonly agreementTerms: AgreementTermsService,
   ) {}
 
   /**
@@ -173,18 +177,31 @@ export class CancellationUseCases {
       cancellation.status === 'PENDING' && CANCELLABLE.includes(booking.status)
         ? await this.countCancellable(booking.id, cutoff)
         : 0;
-    const paid = await this.paidPeriods(booking.id);
+    const [paid, feeBasisPoints, ustadAsked] = await Promise.all([
+      this.paidPeriods(booking.id),
+      this.feeBasisPoints(booking.id),
+      this.requestedByUstad(cancellation, booking),
+    ]);
     const [summary] = await this.views.bookings([booking]);
     if (!summary) {
       throw bookingNotFound();
     }
+    const estimated = refundForCancelledSessions(sessions, paid);
     return {
       cancellation: toCancellationView(cancellation),
       booking: summary,
       cutoff: cutoff.toISOString(),
       estimatedSessions: sessions,
-      estimatedRefundMinor: refundForCancelledSessions(sessions, paid),
+      estimatedRefundMinor: estimated,
       refundableBalanceMinor: refundableBalance(paid),
+      feeBasisPoints,
+      estimatedFeeMinor: cancellationFee(
+        estimated,
+        feeBasisPoints,
+        cancellation.reasonCategory,
+        ustadAsked,
+      ),
+      cashRefundableMinor: cashRefundableBalance(paid),
       currency: (await this.repository.latestPeriod(booking.id))?.currency ?? 'PKR',
     };
   }
@@ -206,6 +223,10 @@ export class CancellationUseCases {
     const now = new Date();
     const cutoff = await this.cutoff(cancellation, booking, now);
     const reason = `Cancelled: ${cancellation.reasonCategory.toLowerCase().replaceAll('_', ' ')}`;
+    const [feeBasisPoints, ustadAsked] = await Promise.all([
+      this.feeBasisPoints(booking.id),
+      this.requestedByUstad(cancellation, booking),
+    ]);
 
     await this.prisma.$transaction(async (tx) => {
       await this.repository.lockBooking(tx, booking.id);
@@ -244,32 +265,64 @@ export class CancellationUseCases {
       }
       const paid = toPaidPeriods(invoices, await this.repository.periods(booking.id, tx));
       const balance = refundableBalance(paid);
+      const cashBalance = cashRefundableBalance(paid);
       const calculated = refundForCancelledSessions(cancelled, paid);
-      const refund = body.refundMinor ?? calculated;
-      if (refund > balance) {
+      const fee = body.waiveFee
+        ? 0
+        : cancellationFee(calculated, feeBasisPoints, cancellation.reasonCategory, ustadAsked);
+      // Cash first, as far as cash was paid; the rest of what is due as class credit.
+      const due = calculated - fee;
+      const overridden = body.refundMinor !== undefined || body.creditMinor !== undefined;
+      const refund = overridden ? (body.refundMinor ?? 0) : Math.min(due, cashBalance);
+      const credit = overridden ? (body.creditMinor ?? 0) : due - refund;
+      if (refund > cashBalance || refund + credit > balance) {
         throw new InvalidInputError('refund-exceeds-paid', 'The refund is more than was paid.', {
           refundableBalanceMinor: balance,
+          cashRefundableMinor: cashBalance,
         });
       }
+      const returns = allocateReturns(refund, credit, paid);
       const refundIds: string[] = [];
-      for (const allocation of allocateRefund(refund, paid)) {
+      for (const [index, allocation] of returns.refunds.entries()) {
         refundIds.push(
           await this.finance.createRefund(tx, {
             invoiceId: allocation.invoiceId,
-            cancellationRequestId: cancellationId,
+            // A refund row links the request once (unique); later invoices' refunds name it in the reason.
+            cancellationRequestId: index === 0 ? cancellationId : null,
             amountMinor: allocation.amountMinor,
             reason,
             createdById: actor.userId,
           }),
         );
       }
+      const creditIds: string[] = [];
+      for (const allocation of returns.credits) {
+        const creditId = await this.finance.issueCredit(tx, {
+          payerId: booking.payerId,
+          amountMinor: allocation.amountMinor,
+          kind: 'CANCELLATION',
+          referenceKey: `cancellation/${cancellationId}/${allocation.invoiceId}`,
+          invoiceId: allocation.invoiceId,
+          cancellationRequestId: cancellationId,
+          note: reason,
+          createdById: actor.userId,
+        });
+        if (creditId) {
+          creditIds.push(creditId);
+        }
+      }
       const outcome: Prisma.InputJsonObject = {
         cutoff: cutoff.toISOString(),
         sessionsCancelled: cancelled,
         tentativeReleased: released,
         calculatedRefundMinor: calculated,
-        refundOverridden: body.refundMinor !== undefined,
+        feeBasisPoints,
+        feeMinor: fee,
+        feeWaived: body.waiveFee === true,
+        creditMinor: credit,
+        refundOverridden: overridden,
         refundIds,
+        creditIds,
       };
       await this.repository.updateCancellationIfStatus(tx, cancellationId, ['APPROVED'], {
         outcome,
@@ -423,16 +476,31 @@ export class CancellationUseCases {
     booking: Booking,
     now: Date,
   ): Promise<Date> {
-    const [ustad, noticeHours] = await Promise.all([
+    // The notice period the booking's agreement fixed, not today's setting (PRD §20).
+    const [ustad, policy] = await Promise.all([
       this.teachers.findSummary(booking.teacherId),
-      this.settings.get('cancellation.noticeHours'),
+      this.agreementTerms.forBooking(booking.id),
     ]);
     return cancellationCutoff(
       cancellation.reasonCategory,
       ustad?.userId === cancellation.requestedById,
       now,
-      noticeHours,
+      policy.cancellationNoticeHours,
     );
+  }
+
+  /** The fee rate the booking's agreement fixed (current setting for older bookings). */
+  private async feeBasisPoints(bookingId: string): Promise<number> {
+    const policy = await this.agreementTerms.forBooking(bookingId);
+    return policy.cancellationFeeBasisPoints ?? 0;
+  }
+
+  private async requestedByUstad(
+    cancellation: CancellationRequest,
+    booking: Booking,
+  ): Promise<boolean> {
+    const ustad = await this.teachers.findSummary(booking.teacherId);
+    return ustad?.userId === cancellation.requestedById;
   }
 
   /**
@@ -498,9 +566,15 @@ function toPaidPeriods(
       {
         invoiceId: invoice.id,
         totalMinor: invoice.totalMinor,
-        refundedMinor: invoice.refundedMinor,
+        // Value already returned: cash refunds and class credit.
+        refundedMinor: invoice.refundedMinor + invoice.creditReturnedMinor,
         sessionCount: period.sessionCount,
         sequence: period.sequence,
+        // Cash goes back only for what was paid in cash, not with class credit.
+        cashRoomMinor: Math.max(
+          0,
+          invoice.totalMinor - invoice.creditAppliedMinor - invoice.refundedMinor,
+        ),
       },
     ];
   });

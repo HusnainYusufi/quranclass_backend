@@ -254,6 +254,8 @@ export function decide(
   summary: AttendanceSummary,
   policy: AttendancePolicy,
   now: Date,
+  /** When the Ustad ended the class from the room, if they did. */
+  endedAt: Date | null = null,
 ): AttendanceDecision {
   const deadline = new Date(session.startsAt.getTime() + policy.graceMinutes * MINUTE);
   if (now < deadline) {
@@ -276,14 +278,20 @@ export function decide(
   const required = requiredOverlapSeconds(session, policy);
   const windowEnd = countingWindow(session, policy).end;
   const nobodyConnected = !summary.ustad.connectedNow && !summary.student.connectedNow;
+  const endedByUstad = endedAt !== null && now >= endedAt;
   const decidable =
     now >= windowEnd ||
-    (nobodyConnected && (now >= session.endsAt || summary.overlapSeconds >= required));
+    (nobodyConnected &&
+      (endedByUstad || now >= session.endsAt || summary.overlapSeconds >= required));
   if (!decidable) {
     return { final: false };
   }
   if (summary.overlapSeconds >= required) {
     return { final: true, status: 'COMPLETED', reason: null };
+  }
+  if (endedByUstad && endedAt < session.endsAt) {
+    // The Ustad closed the room early, with a reason staff can weigh.
+    return { final: true, status: 'UNDER_REVIEW', reason: 'ended-early-by-ustad' };
   }
   if (summary.interruptions > 0) {
     return { final: true, status: 'INTERRUPTED', reason: 'interrupted' };

@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Permission } from '../../../common/auth/permissions.js';
 import type { Actor } from '../../../common/auth/principal.js';
+import { hasStaffPermission } from '../../../common/auth/staff-access.js';
 import { ForbiddenError, NotFoundError } from '../../../common/errors/domain-error.js';
+import type { Env } from '../../../config/env.js';
 import { StudentsFacade } from '../../students/index.js';
 import { type TeacherSummary, TeachersFacade } from '../../teachers/index.js';
 
@@ -16,10 +19,15 @@ export interface PartyRefs {
 /** Who the caller is in a request or booking. Ownership checks (§8 access rules). */
 @Injectable()
 export class BookingParties {
+  private readonly staffMfaRequired: boolean;
+
   constructor(
     private readonly teachers: TeachersFacade,
     private readonly students: StudentsFacade,
-  ) {}
+    config: ConfigService<Env, true>,
+  ) {
+    this.staffMfaRequired = config.get('STAFF_MFA_REQUIRED', { infer: true });
+  }
 
   async roleIn(actor: Actor, refs: PartyRefs): Promise<PartyRole | null> {
     if (actor.userId === refs.payerId) {
@@ -32,7 +40,7 @@ export class BookingParties {
     if (await this.students.canActFor(actor.userId, refs.studentId)) {
       return 'LEARNER';
     }
-    if (actor.permissions.has(Permission.BookingsManage)) {
+    if (hasStaffPermission(actor, this.staffMfaRequired, Permission.BookingsManage)) {
       return 'STAFF';
     }
     return null;
@@ -53,6 +61,11 @@ export class BookingParties {
       throw new NotFoundError('teacher-profile-not-found', 'You do not have an Ustad profile.');
     }
     return teacher;
+  }
+
+  /** The Ustad of a booking or request, for names and their user ID. */
+  teacherSummary(teacherId: string): Promise<TeacherSummary | null> {
+    return this.teachers.findSummary(teacherId);
   }
 
   /** The caller must be the Ustad of this request or booking. */

@@ -2,9 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Permission } from '../../../common/auth/permissions.js';
 import type { Actor } from '../../../common/auth/principal.js';
+import { hasStaffPermission } from '../../../common/auth/staff-access.js';
 import { ForbiddenError, NotFoundError } from '../../../common/errors/domain-error.js';
 import type { Env } from '../../../config/env.js';
 import { ClassesFacade, type SessionSummary } from '../../classes/index.js';
+import { SettingsFacade } from '../../settings/index.js';
 import { StudentsFacade } from '../../students/index.js';
 import { type TeacherSummary, TeachersFacade } from '../../teachers/index.js';
 
@@ -37,6 +39,7 @@ export class LearningAccess {
     private readonly classes: ClassesFacade,
     private readonly students: StudentsFacade,
     private readonly teachers: TeachersFacade,
+    private readonly settings: SettingsFacade,
     config: ConfigService<Env, true>,
   ) {
     this.staffMfaRequired = config.get('STAFF_MFA_REQUIRED', { infer: true });
@@ -47,10 +50,7 @@ export class LearningAccess {
    * rule the guard applies to @RequirePermissions routes.
    */
   hasStaff(actor: Actor, ...anyOf: readonly Permission[]): boolean {
-    if (this.staffMfaRequired && !actor.mfa) {
-      return false;
-    }
-    return anyOf.some((permission) => actor.permissions.has(permission));
+    return hasStaffPermission(actor, this.staffMfaRequired, ...anyOf);
   }
 
   requireStaff(actor: Actor, ...anyOf: readonly Permission[]): void {
@@ -89,13 +89,17 @@ export class LearningAccess {
     throw classNotFound();
   }
 
-  /** Who the actor is for this learner. */
+  /**
+   * Who the actor is for this learner. An Ustad qualifies while ACTIVE and
+   * teaching the learner now or within `teachers.formerStudentAccessDays` of
+   * their last class (PRD §28: access to former learners is time-limited).
+   */
   async forStudent(actor: Actor, studentId: string): Promise<ViewerRole> {
     if (await this.students.canActFor(actor.userId, studentId)) {
       return 'LEARNER';
     }
     const teacher = await this.teachers.findByUserId(actor.userId);
-    if (teacher && (await this.classes.hasSessionWith(teacher.id, studentId))) {
+    if (teacher?.status === 'ACTIVE' && (await this.teachesNowOrRecently(teacher.id, studentId))) {
       return 'USTAD';
     }
     if (this.hasStaff(actor, ...STAFF_READERS)) {
@@ -104,13 +108,19 @@ export class LearningAccess {
     throw new NotFoundError('student-not-found', 'The learner does not exist.');
   }
 
-  /** The actor as an active Ustad who teaches this learner. */
+  /** The actor as an active Ustad who teaches this learner now or recently. */
   async teacherOfStudent(actor: Actor, studentId: string): Promise<TeacherSummary> {
     const teacher = await this.activeTeacher(actor);
-    if (!(await this.classes.hasSessionWith(teacher.id, studentId))) {
+    if (!(await this.teachesNowOrRecently(teacher.id, studentId))) {
       throw new ForbiddenError('not-your-learner', 'You do not teach this learner.');
     }
     return teacher;
+  }
+
+  private async teachesNowOrRecently(teacherId: string, studentId: string): Promise<boolean> {
+    const days = await this.settings.get('teachers.formerStudentAccessDays');
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    return this.classes.hasSessionWithSince(teacherId, studentId, since);
   }
 }
 

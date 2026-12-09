@@ -9,6 +9,7 @@ import { TeachersFacade } from '../../teachers/index.js';
 import { splitEarning } from '../domain/commission.js';
 import { reversalJournal, sessionEarnedJournal } from '../domain/journals.js';
 import { assertMinor } from '../domain/money.js';
+import { nextSettlementCycleStart, settlementCycleKey } from '../domain/settlement-cycle.js';
 import type { NewEarning } from '../finance.facade.js';
 import type { EarningListQuery, EarningsSummary, EarningView } from '../finance.contracts.js';
 import { LedgerWriter } from '../infrastructure/ledger.writer.js';
@@ -140,7 +141,8 @@ export class EarningsService {
 
   async summary(actor: Actor): Promise<EarningsSummary> {
     const teacherId = await this.ownTeacherId(actor);
-    const [groups, minPayoutMinor, next] = await Promise.all([
+    const now = new Date();
+    const [groups, minPayoutMinor, next, cycle] = await Promise.all([
       this.prisma.teacherEarning.groupBy({
         by: ['status'],
         where: { teacherId },
@@ -152,7 +154,17 @@ export class EarningsService {
         orderBy: { availableAt: 'asc' },
         select: { availableAt: true },
       }),
+      this.settings.get('finance.settlementCycle'),
     ]);
+    const currentCycleKey = settlementCycleKey(now, cycle);
+    const thisCycle = await this.prisma.payout.findFirst({
+      where: {
+        teacherId,
+        cycleKey: currentCycleKey,
+        status: { in: ['REQUESTED', 'APPROVED', 'PAID'] },
+      },
+      select: { id: true },
+    });
     const sum = (status: string) =>
       groups.find((group) => group.status === status)?._sum.netMinor ?? 0;
     return {
@@ -163,6 +175,10 @@ export class EarningsService {
       paidMinor: sum('PAID'),
       minPayoutMinor,
       nextAvailableAt: next ? next.availableAt.toISOString() : null,
+      settlementCycle: cycle,
+      currentCycleKey,
+      nextCycleStartsAt: nextSettlementCycleStart(now, cycle).toISOString(),
+      withdrawalThisCycle: thisCycle !== null,
     };
   }
 

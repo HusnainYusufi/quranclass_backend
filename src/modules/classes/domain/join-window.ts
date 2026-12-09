@@ -21,14 +21,20 @@ export type JoinBlock = 'not-confirmed' | 'finished' | 'too-early' | 'too-late' 
 
 /** Why the room cannot be joined now, or null when it can. */
 export function joinBlock(
-  session: { status: SessionStatus; startsAt: Date; endsAt: Date },
+  session: {
+    status: SessionStatus;
+    startsAt: Date;
+    endsAt: Date;
+    /** Set once the Ustad ended the class for everyone. */
+    endRequestedAt?: Date | null;
+  },
   earlyJoinMinutes: number,
   now: Date,
 ): JoinBlock {
   if (session.status === 'TENTATIVE') {
     return 'not-confirmed';
   }
-  if (!isLive(session.status)) {
+  if (!isLive(session.status) || session.endRequestedAt) {
     return 'finished';
   }
   const window = joinWindow(session, earlyJoinMinutes);

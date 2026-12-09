@@ -1,0 +1,3 @@
+# LiveKit prometheus_port on the media VPS (private address).
+- targets: ['10.0.0.4:6789']
+  labels: { machine: media }

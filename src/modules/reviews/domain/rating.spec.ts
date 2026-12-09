@@ -37,3 +37,13 @@ describe('firstName', () => {
     expect(firstName('  Ayesha Khan ')).toBe('Ayesha');
   });
 });
+
+describe('dimensionAverages', () => {
+  it('averages each dimension to one decimal and leaves unrated ones null', async () => {
+    const { dimensionAverages } = await import('./rating.js');
+    expect(dimensionAverages({ a: { sum: 9, count: 2 }, b: { sum: 0, count: 0 } })).toEqual({
+      a: 4.5,
+      b: null,
+    });
+  });
+});

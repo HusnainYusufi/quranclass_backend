@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
-import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, Header, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { ApiBearerAuth, ApiHeader, ApiProduces, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { type Actor, CurrentActor, RequireRoles, Role } from '../../../common/auth/index.js';
@@ -8,6 +8,7 @@ import { Idempotent } from '../../../common/http/idempotency.js';
 import type { Page } from '../../../common/http/pagination.js';
 import { EarningsService } from '../application/earnings.service.js';
 import { PayoutsUseCases } from '../application/payouts.use-cases.js';
+import { StatementsQueries, teacherStatementCsv } from '../application/statements.queries.js';
 import {
   type EarningListQuery,
   earningListQuerySchema,
@@ -15,6 +16,8 @@ import {
   earningsSummarySchema,
   type EarningsSummary,
   type EarningView,
+  fileUrlSchema,
+  type FileUrlView,
   type PayoutListQuery,
   payoutListQuerySchema,
   payoutPageSchema,
@@ -22,6 +25,10 @@ import {
   type PayoutView,
   type RequestWithdrawalBody,
   requestWithdrawalSchema,
+  type StatementQuery,
+  statementQuerySchema,
+  type TeacherStatement,
+  teacherStatementSchema,
 } from '../finance.contracts.js';
 
 /** The Ustad's earnings per delivered class (ARCHITECTURE §5.6). */
@@ -30,7 +37,10 @@ import {
 @RequireRoles(Role.Ustad)
 @Controller('me/earnings')
 export class EarningsController {
-  constructor(private readonly earnings: EarningsService) {}
+  constructor(
+    private readonly earnings: EarningsService,
+    private readonly statements: StatementsQueries,
+  ) {}
 
   @Get('summary')
   @ApiZodResponse(200, earningsSummarySchema)
@@ -45,6 +55,27 @@ export class EarningsController {
     @Query({ schema: earningListQuerySchema }) query: EarningListQuery,
   ): Promise<Page<EarningView>> {
     return this.earnings.list(actor, query);
+  }
+
+  /** Earnings statement for a date range (PRD §29), for the print page. */
+  @Get('statement')
+  @ApiZodResponse(200, teacherStatementSchema)
+  statement(
+    @CurrentActor() actor: Actor,
+    @Query({ schema: statementQuerySchema }) query: StatementQuery,
+  ): Promise<TeacherStatement> {
+    return this.statements.teacherStatementMine(actor, query);
+  }
+
+  @Get('statement/csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="earnings-statement.csv"')
+  @ApiProduces('text/csv')
+  async statementCsv(
+    @CurrentActor() actor: Actor,
+    @Query({ schema: statementQuerySchema }) query: StatementQuery,
+  ): Promise<string> {
+    return teacherStatementCsv(await this.statements.teacherStatementMine(actor, query));
   }
 }
 
@@ -85,5 +116,15 @@ export class WithdrawalsController {
     @Param('id', { schema: z.uuid() }) payoutId: string,
   ): Promise<PayoutView> {
     return this.payouts.cancel(actor, payoutId);
+  }
+
+  /** A short-lived link to the proof of one of the Ustad's own payouts. */
+  @Get(':id/proof')
+  @ApiZodResponse(200, fileUrlSchema)
+  proof(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: z.uuid() }) payoutId: string,
+  ): Promise<FileUrlView> {
+    return this.payouts.proofUrlMine(actor, payoutId);
   }
 }

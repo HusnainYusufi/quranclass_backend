@@ -84,17 +84,19 @@ model Booking {
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  request       BookingRequest        @relation(fields: [requestId], references: [id])
-  student       StudentProfile        @relation(fields: [studentId], references: [id])
-  teacher       TeacherProfile        @relation(fields: [teacherId], references: [id])
-  payer         User                  @relation(fields: [payerId], references: [id])
-  package       Package               @relation(fields: [packageId], references: [id])
-  periods       BookingPeriod[]
-  agreement     Agreement?
-  cancellations CancellationRequest[]
-  sessions      ClassSession[]
-  invoices      Invoice[]
-  reviews       Review[]
+  request         BookingRequest          @relation(fields: [requestId], references: [id])
+  student         StudentProfile          @relation(fields: [studentId], references: [id])
+  teacher         TeacherProfile          @relation(fields: [teacherId], references: [id])
+  payer           User                    @relation(fields: [payerId], references: [id])
+  package         Package                 @relation(fields: [packageId], references: [id])
+  periods         BookingPeriod[]
+  agreement       Agreement?
+  cancellations   CancellationRequest[]
+  sessions        ClassSession[]
+  invoices        Invoice[]
+  reviews         Review[]
+  scheduleChanges ScheduleChangeRequest[]
+  reservations    SlotReservation[]
 
   @@index([teacherId, status])
   @@index([studentId, status])
@@ -217,4 +219,42 @@ enum CancellationStatus {
   APPROVED
   REJECTED
   WITHDRAWN
+}
+
+/// A proposal to change a recurring booking's weekly class times from a date
+/// on (PRD §8). One party proposes; the other accepts or declines. On
+/// acceptance every later class moves and renewals follow the new pattern.
+model ScheduleChangeRequest {
+  id            String               @id @default(uuid(7)) @db.Uuid
+  bookingId     String               @map("booking_id") @db.Uuid
+  requestedById String               @map("requested_by_id") @db.Uuid
+  /// New weekly pattern, in the booking's time zone.
+  weeklySlots   Json                 @map("weekly_slots")
+  /// First local date (booking time zone) the new pattern applies to.
+  effectiveFrom DateTime             @map("effective_from") @db.Date
+  reason        String?
+  status        ScheduleChangeStatus @default(PENDING)
+  /// Classes moved when the change was accepted.
+  movedCount    Int?                 @map("moved_count") @db.SmallInt
+  respondedById String?              @map("responded_by_id") @db.Uuid
+  respondedAt   DateTime?            @map("responded_at") @db.Timestamptz(3)
+  declineReason String?              @map("decline_reason")
+  /// Unanswered proposals expire: at the latest before the first class they move.
+  expiresAt     DateTime             @map("expires_at") @db.Timestamptz(3)
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@index([status, expiresAt])
+  @@map("schedule_change_requests")
+}
+
+enum ScheduleChangeStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  WITHDRAWN
+  EXPIRED
 }

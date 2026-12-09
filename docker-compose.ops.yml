@@ -1,0 +1,94 @@
+# Monitoring stack (docs/ops/observability.md): Prometheus, Alertmanager,
+# Grafana and a blackbox prober. Runs on the app VPS next to the production
+# stack, whose Docker network it joins to scrape the API and worker:
+#
+#   docker compose -f docker-compose.ops.yml --env-file deploy/env/compose.env up -d
+#
+# Grafana is published on 127.0.0.1 only: open it through an SSH tunnel
+# (ssh -L 3000:127.0.0.1:3000 app-vps). Prometheus scrapes the db and media
+# machines over the private network (deploy/monitoring/prometheus/targets).
+# This stack cannot report its own machine going down: keep an external
+# uptime monitor as well (docs/ops/observability.md, "Uptime").
+
+name: quranclass-ops
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: '5'
+
+services:
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.5.0}
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    volumes:
+      - ./deploy/monitoring/prometheus:/etc/prometheus:ro
+      # METRICS_TOKEN for the API and worker, one line, mode 0400.
+      - ./deploy/env/metrics_token:/etc/prometheus/secrets/metrics_token:ro
+      - prometheus-data:/prometheus
+    ports:
+      - '127.0.0.1:9090:9090'
+    networks: [app, ops]
+
+  alertmanager:
+    image: prom/alertmanager:${ALERTMANAGER_VERSION:-v0.28.1}
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./deploy/monitoring/alertmanager:/etc/alertmanager:ro
+      # SMTP password and chat webhook URL, one value per file.
+      - ./deploy/env/alertmanager:/etc/alertmanager/secrets:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - '127.0.0.1:9093:9093'
+    networks: [ops]
+
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-12.1.0}
+    restart: unless-stopped
+    logging: *logging
+    env_file: ./deploy/env/grafana.env
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - '127.0.0.1:3000:3000'
+    networks: [ops]
+
+  blackbox:
+    image: prom/blackbox-exporter:${BLACKBOX_VERSION:-v0.27.0}
+    restart: unless-stopped
+    logging: *logging
+    command: ['--config.file=/etc/blackbox/blackbox.yml']
+    volumes:
+      - ./deploy/monitoring/blackbox:/etc/blackbox:ro
+    networks: [ops]
+
+networks:
+  # The production stack's network (docker-compose.prod.yml), for api:4000,
+  # worker:9464 and keycloak:9000.
+  app:
+    name: quranclass_app
+    external: true
+  ops: {}
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
@@ -12,6 +12,12 @@ import type { Page } from '../../../common/http/pagination.js';
 import { StaffTicketsUseCases } from '../application/staff-tickets.use-cases.js';
 import { ATTACHMENT_URL_TTL_SECONDS } from '../application/tickets.service.js';
 import {
+  type BulkTicketsBody,
+  type BulkTicketsResultView,
+  bulkTicketsResultSchema,
+  bulkTicketsSchema,
+  type ComplaintOutcomeBody,
+  complaintOutcomeSchema,
   type DownloadUrlView,
   downloadUrlSchema,
   type StaffMessageBody,
@@ -65,6 +71,17 @@ export class AdminSupportTicketsController {
     return this.tickets.message(actor, ticketId, body);
   }
 
+  /** Resolve, close or take several tickets; one result per ticket. */
+  @Post('bulk')
+  @HttpCode(200)
+  @ApiZodResponse(200, bulkTicketsResultSchema)
+  bulk(
+    @CurrentActor() actor: Actor,
+    @Body({ schema: bulkTicketsSchema }) body: BulkTicketsBody,
+  ): Promise<BulkTicketsResultView> {
+    return this.tickets.bulk(actor, body);
+  }
+
   /** Status, priority and assignee. */
   @Patch(':id')
   @ApiZodResponse(200, staffTicketDetailSchema)
@@ -85,5 +102,16 @@ export class AdminSupportTicketsController {
   ): Promise<DownloadUrlView> {
     const url = await this.tickets.attachmentUrl(actor, ticketId, fileId);
     return { url, expiresInSeconds: ATTACHMENT_URL_TTL_SECONDS };
+  }
+
+  @Post(':id/complaint-outcome')
+  @HttpCode(200)
+  @ApiZodResponse(200, staffTicketDetailSchema)
+  setComplaintOutcome(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) ticketId: string,
+    @Body({ schema: complaintOutcomeSchema }) body: ComplaintOutcomeBody,
+  ): Promise<StaffTicketDetailView> {
+    return this.tickets.setComplaintOutcome(actor, ticketId, body);
   }
 }

@@ -11,6 +11,7 @@ export const Permission = {
   TeachersManage: 'teachers.manage',
   TeacherDocumentsRead: 'teacher_documents.read',
   StudentsRead: 'students.read',
+  StudentsManage: 'students.manage',
   BookingsManage: 'bookings.manage',
   CatalogManage: 'catalog.manage',
   CouponsManage: 'coupons.manage',
@@ -42,6 +43,8 @@ export const PERMISSION_DESCRIPTIONS: Readonly<Record<Permission, string>> = {
   'teachers.manage': 'Suspend, reinstate and deactivate Ustads; decide rate changes',
   'teacher_documents.read': 'Open identity and qualification documents',
   'students.read': 'View student and parent records',
+  'students.manage':
+    'Correct, suspend, reactivate and deactivate student, parent and child accounts',
   'bookings.manage': 'Manage bookings and agreements; decide cancellations',
   'catalog.manage': 'Manage packages, holidays, commission rules and payment accounts',
   'coupons.manage': 'Create and disable coupons',

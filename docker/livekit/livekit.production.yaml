@@ -1,0 +1,56 @@
+# LiveKit on the media VPS (docs/MEDIA.md, ARCHITECTURE §12). A template:
+# replace every <PLACEHOLDER> before deploying.
+#
+# Keys are not stored here. Pass them as the LIVEKIT_KEYS environment
+# variable ("<API_KEY>: <API_SECRET>"); the same pair goes into the API's
+# LIVEKIT_API_KEY and LIVEKIT_API_SECRET. The webhook api_key below must
+# name that key.
+#
+# Ports (open them on the firewall and the provider's network filter):
+#   443/tcp            Caddy: wss signalling for rtc.<DOMAIN> and TURN/TLS
+#                      for turn.<DOMAIN>, routed by SNI (docs/MEDIA.md)
+#   7881/tcp           ICE over TCP, when UDP is blocked
+#   3478/udp           TURN over UDP
+#   50000-60000/udp    WebRTC media
+#   30000-40000/udp    TURN relay (only from the VPS itself; keep it closed)
+port: 7880
+bind_addresses:
+  - ''
+log_level: info
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  # The VPS has a public IP; LiveKit finds it with STUN at start-up.
+  use_external_ip: true
+  # Prefer audio when bandwidth is short (ARCHITECTURE §5.7).
+  congestion_control:
+    enabled: true
+    allow_pause: true
+turn:
+  enabled: true
+  # A host that resolves straight to the media VPS: not proxied by Cloudflare.
+  domain: turn.<DOMAIN>
+  # Caddy terminates TLS on 443 and forwards the TURN stream here.
+  tls_port: 5349
+  external_tls: true
+  udp_port: 3478
+  relay_range_start: 30000
+  relay_range_end: 40000
+room:
+  empty_timeout: 300
+  departure_timeout: 30
+  max_participants: 6
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/vp8
+    - mime: video/h264
+webhook:
+  api_key: <API_KEY>
+  urls:
+    - https://api.<DOMAIN>/api/v1/webhooks/livekit
+# Several media nodes share rooms through Redis. Leave this out for one node.
+# redis:
+#   address: <REDIS_HOST>:6379
+#   password: <REDIS_PASSWORD>

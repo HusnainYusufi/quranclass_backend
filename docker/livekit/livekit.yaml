@@ -1,5 +1,5 @@
-# LiveKit for local development. Production settings live on the media VPS
-# (ARCHITECTURE §12): TURN over TLS on 443, own IP, coturn.
+# LiveKit for local development. Production uses livekit.production.yaml on
+# the media VPS (docs/MEDIA.md): TURN over TLS on 443 and UDP 3478.
 port: 7880
 log_level: info
 rtc:
@@ -11,6 +11,13 @@ rtc:
   congestion_control:
     enabled: true
     allow_pause: true
+# Embedded TURN, so relay paths can be tested locally. Clients get UDP
+# TURN on 3478; TLS on 443 needs a certificate and lives in production only.
+# The relay talks to the SFU inside the container, so only 3478 is published.
+turn:
+  enabled: true
+  domain: localhost
+  udp_port: 3478
 keys:
   devkey: quranclass-livekit-dev-secret-0123456789
 room:

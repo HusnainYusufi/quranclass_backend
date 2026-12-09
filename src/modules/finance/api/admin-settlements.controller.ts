@@ -20,6 +20,8 @@ import {
   type AdminPayoutView,
   type CreateRefundBody,
   createRefundSchema,
+  fileUrlSchema,
+  type FileUrlView,
   type JournalListQuery,
   journalListQuerySchema,
   journalPageSchema,
@@ -28,6 +30,8 @@ import {
   markPayoutPaidSchema,
   type MarkRefundPaidBody,
   markRefundPaidSchema,
+  payoutBatchResultSchema,
+  type PayoutBatchResult,
   type ReasonBody,
   reasonBodySchema,
   type RefundListQuery,
@@ -40,6 +44,8 @@ import {
 } from '../finance.contracts.js';
 
 const id = z.uuid();
+/** A settlement cycle key: `2026-W50` (weekly) or `2026-12` (monthly). */
+const cycleKey = z.string().regex(/^\d{4}-(W\d{2}|\d{2})$/);
 
 @ApiTags('admin: finance')
 @ApiBearerAuth()
@@ -60,6 +66,27 @@ export class AdminPayoutsController {
   @ApiZodResponse(200, adminPayoutSchema)
   get(@Param('id', { schema: id }) payoutId: string): Promise<AdminPayoutView> {
     return this.payouts.getAdmin(payoutId);
+  }
+
+  /** A short-lived link to the payout proof (audited). */
+  @Get(':id/proof')
+  @ApiZodResponse(200, fileUrlSchema)
+  proof(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: id }) payoutId: string,
+  ): Promise<FileUrlView> {
+    return this.payouts.proofUrlAdmin(actor, payoutId);
+  }
+
+  /** Approves every requested withdrawal of one settlement cycle (the payout batch). */
+  @Post('batches/:cycleKey/approve')
+  @HttpCode(200)
+  @ApiZodResponse(200, payoutBatchResultSchema)
+  approveBatch(
+    @CurrentActor() actor: Actor,
+    @Param('cycleKey', { schema: cycleKey }) key: string,
+  ): Promise<PayoutBatchResult> {
+    return this.payouts.approveBatch(actor, key);
   }
 
   @Post(':id/approve')

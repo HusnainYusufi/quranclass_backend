@@ -11,6 +11,8 @@ import { ApiZodResponse } from '../../../common/http/api-zod-response.js';
 import { HolidaysUseCases } from '../application/holidays.use-cases.js';
 import {
   type CreateHolidayBody,
+  holidayCreatedSchema,
+  type HolidayCreatedView,
   createHolidaySchema,
   type HolidayListQuery,
   holidayListQuerySchema,
@@ -31,12 +33,13 @@ export class AdminHolidaysController {
     return this.holidays.list(query);
   }
 
+  /** Answers 409 holiday-conflicts-classes unless booked classes are acknowledged. */
   @Post()
-  @ApiZodResponse(201, holidaySchema)
+  @ApiZodResponse(201, holidayCreatedSchema)
   create(
     @CurrentActor() actor: Actor,
     @Body({ schema: createHolidaySchema }) body: CreateHolidayBody,
-  ): Promise<HolidayView> {
+  ): Promise<HolidayCreatedView> {
     return this.holidays.create(actor, body);
   }
 

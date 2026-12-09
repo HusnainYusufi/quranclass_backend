@@ -15,6 +15,12 @@ import type {
   SessionView,
 } from '../classes.contracts.js';
 import { joinBlock, joinWindow } from '../domain/join-window.js';
+import {
+  type DisputeReason,
+  disputeBlock,
+  disputeDeadline,
+  type EarlyEndReason,
+} from '../domain/live-class.js';
 import { rescheduleMode } from '../domain/reschedule-policy.js';
 
 export const roomName = (sessionId: string): string => `session-${sessionId}`;
@@ -81,6 +87,19 @@ export interface SessionViewContext {
   readonly actorUserId: string;
   readonly pendingReschedule: RescheduleRequest | null;
   readonly observerPresent: boolean | null;
+  /** classes.disputeWindowHours */
+  readonly disputeWindowHours: number;
+}
+
+function earlyEndOf(session: ClassSession): SessionView['earlyEnd'] {
+  if (!session.endRequestedAt || !session.earlyEndReason) {
+    return null;
+  }
+  return {
+    at: session.endRequestedAt.toISOString(),
+    reason: session.earlyEndReason as EarlyEndReason,
+    note: session.earlyEndNote,
+  };
 }
 
 export function toSessionView(session: ClassSession, context: SessionViewContext): SessionView {
@@ -109,6 +128,20 @@ export function toSessionView(session: ClassSession, context: SessionViewContext
       : null,
     monitoringNotice: true,
     observerPresent: context.observerPresent,
+    earlyEnd: earlyEndOf(session),
+    dispute:
+      session.disputedAt && session.disputeReason && session.disputedStatus
+        ? {
+            disputedAt: session.disputedAt.toISOString(),
+            reason: session.disputeReason as DisputeReason,
+            previousStatus: session.disputedStatus,
+            byMe: session.disputedById === context.actorUserId,
+          }
+        : null,
+    disputeUntil:
+      session.finalizedAt && disputeBlock(session, context.disputeWindowHours, context.now) === null
+        ? disputeDeadline(session.finalizedAt, context.disputeWindowHours).toISOString()
+        : null,
   };
 }
 
@@ -134,6 +167,18 @@ export function toAdminSession(
     attendance: toAttendance(session),
     cancelReason: session.cancelReason,
     cancelledAt: iso(session.cancelledAt),
+    earlyEnd: earlyEndOf(session),
+    dispute:
+      session.disputedAt && session.disputedById && session.disputeReason && session.disputedStatus
+        ? {
+            disputedAt: session.disputedAt.toISOString(),
+            disputedById: session.disputedById,
+            reason: session.disputeReason as DisputeReason,
+            details: session.disputeDetails ?? '',
+            previousStatus: session.disputedStatus,
+            ticketId: session.disputeTicketId,
+          }
+        : null,
     createdAt: session.createdAt.toISOString(),
   };
 }
@@ -154,6 +199,7 @@ export function toMonitoringLog(
     terminated: log.terminated,
     escalatedAt: iso(log.escalatedAt),
     escalationTicketId: log.escalationTicketId,
+    evaluationScore: log.evaluationScore,
   };
 }
 

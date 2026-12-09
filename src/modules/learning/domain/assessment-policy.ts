@@ -26,6 +26,8 @@ export interface SubmissionFacts {
   readonly result: AssessmentResult | null;
   readonly lessonType: LessonType | null;
   readonly hasCompletedRange: boolean;
+  /** Qaida lessons record the lesson instead of an ayah range. */
+  readonly hasQaidaLesson?: boolean;
 }
 
 /** What is missing before an assessment can be submitted. */
@@ -45,5 +47,16 @@ export function missingForSubmission(facts: SubmissionFacts): string[] {
   ) {
     missing.push('completedRange');
   }
+  if (facts.result === 'PASSED' && facts.lessonType === 'QAIDA_LESSON' && !facts.hasQaidaLesson) {
+    missing.push('qaidaLesson');
+  }
   return missing;
+}
+
+/** Days after submission an Ustad may still correct; supervisors may always correct. */
+export function canUstadCorrect(submittedAt: Date | null, windowDays: number, now: Date): boolean {
+  if (!submittedAt) {
+    return false;
+  }
+  return now.getTime() - submittedAt.getTime() <= windowDays * 24 * 60 * 60 * 1000;
 }

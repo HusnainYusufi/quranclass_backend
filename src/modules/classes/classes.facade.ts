@@ -107,6 +107,30 @@ export class ClassesFacade {
     return result.count;
   }
 
+  /**
+   * The period's TENTATIVE sessions that started before `before` become
+   * CANCELLED: a payment verified after a class's time cannot buy it. The
+   * booking credits the payer; no session.cancelled event (the class was
+   * never confirmed).
+   */
+  async cancelLapsedTentative(
+    tx: Tx,
+    periodId: string,
+    before: Date,
+    reason: string,
+  ): Promise<number> {
+    const result = await tx.classSession.updateMany({
+      where: { periodId, status: 'TENTATIVE', startsAt: { lt: before } },
+      data: {
+        status: 'CANCELLED',
+        cancelledAt: new Date(),
+        cancelReason: reason,
+        holdExpiresAt: null,
+      },
+    });
+    return result.count;
+  }
+
   /** The booking's TENTATIVE sessions become CANCELLED (unpaid hold expired). */
   async releaseTentative(tx: Tx, bookingId: string, reason: string): Promise<number> {
     const result = await tx.classSession.updateMany({
@@ -255,6 +279,23 @@ export class ClassesFacade {
     return next;
   }
 
+  /**
+   * True when the Ustad teaches the learner now (a class not cancelled that
+   * starts at or after `since`, including every future class), or taught
+   * them recently. Limits an Ustad's view of former learners (PRD §28).
+   */
+  async hasSessionWithSince(teacherId: string, studentId: string, since: Date): Promise<boolean> {
+    const count = await this.prisma.classSession.count({
+      where: {
+        teacherId,
+        studentId,
+        status: { notIn: ['CANCELLED', 'RESCHEDULED', 'TENTATIVE'] },
+        startsAt: { gte: since },
+      },
+    });
+    return count > 0;
+  }
+
   /** True when the Ustad has, or had, a non-cancelled session with the learner. */
   async hasSessionWith(teacherId: string, studentId: string): Promise<boolean> {
     const count = await this.prisma.classSession.count({
@@ -266,6 +307,122 @@ export class ClassesFacade {
   /** Completed sessions in a period, for earnings and renewal. */
   countCompletedInPeriod(periodId: string, tx?: Tx): Promise<number> {
     return (tx ?? this.prisma).classSession.count({ where: { periodId, status: 'COMPLETED' } });
+  }
+
+  /**
+   * A learner's finished classes (completed, missed, interrupted, under
+   * review), oldest first: per-learner attendance and milestones (PRD §15).
+   */
+  async learnerFinishedSessions(
+    studentId: string,
+  ): Promise<{ id: string; status: SessionStatus; startsAt: Date }[]> {
+    return this.prisma.classSession.findMany({
+      where: { studentId, status: { in: ['COMPLETED', ...MISSED_STATUSES] } },
+      select: { id: true, status: true, startsAt: true },
+      orderBy: { startsAt: 'asc' },
+      take: 5000,
+    });
+  }
+
+  /** The learner's next scheduled or live class with any Ustad. */
+  async nextSessionFor(studentId: string, now: Date = new Date()): Promise<SessionSummary | null> {
+    const row = await this.prisma.classSession.findFirst({
+      where: { studentId, endsAt: { gt: now }, status: { in: [...LIVE_STATUSES] } },
+      orderBy: { startsAt: 'asc' },
+    });
+    return row ? toSummary(row) : null;
+  }
+
+  /**
+   * Held and scheduled (not yet started) sessions overlapping [from, to),
+   * optionally for one Ustad, learner or booking; for time-off, holiday and
+   * schedule-change checks (PRD §8).
+   */
+  async upcomingSessionsBetween(
+    filter: { teacherId?: string; studentId?: string; bookingId?: string },
+    from: Date,
+    to: Date,
+    options: { limit?: number; tx?: Tx } = {},
+  ): Promise<SessionSummary[]> {
+    const rows = await (options.tx ?? this.prisma).classSession.findMany({
+      where: {
+        ...(filter.teacherId ? { teacherId: filter.teacherId } : {}),
+        ...(filter.studentId ? { studentId: filter.studentId } : {}),
+        ...(filter.bookingId ? { bookingId: filter.bookingId } : {}),
+        status: { in: ['TENTATIVE', 'SCHEDULED'] },
+        startsAt: { lt: to },
+        endsAt: { gt: from },
+      },
+      orderBy: { startsAt: 'asc' },
+      take: options.limit ?? 2000,
+    });
+    return rows.map(toSummary);
+  }
+
+  /**
+   * Moves sessions to new start times in the caller's transaction (PRD §8
+   * schedule change). Each old session becomes RESCHEDULED and a linked
+   * session with the same status, period and hold takes the new time. All
+   * old slots are freed before any new one is taken, so moves may reuse each
+   * other's old times. Throws ConflictError('slot-unavailable') on a clash.
+   * Returns the new session IDs in input order.
+   */
+  async moveSessions(
+    tx: Tx,
+    moves: readonly { sessionId: string; startsAt: Date }[],
+  ): Promise<string[]> {
+    const ids = moves.map((move) => move.sessionId);
+    const rows = await tx.classSession.findMany({ where: { id: { in: ids } } });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const olds = moves.map((move) => {
+      const old = byId.get(move.sessionId);
+      if (!old || (old.status !== 'SCHEDULED' && old.status !== 'TENTATIVE')) {
+        throw new ConflictError(
+          'class-changed',
+          'A class changed meanwhile. Reload and try again.',
+        );
+      }
+      return old;
+    });
+    const freed = await tx.classSession.updateMany({
+      where: { id: { in: ids }, status: { in: ['SCHEDULED', 'TENTATIVE'] } },
+      data: { status: 'RESCHEDULED' },
+    });
+    if (freed.count !== ids.length) {
+      throw new ConflictError('class-changed', 'A class changed meanwhile. Reload and try again.');
+    }
+    const created: string[] = [];
+    for (const [index, move] of moves.entries()) {
+      const old = olds[index];
+      if (!old) {
+        continue;
+      }
+      try {
+        const row = await tx.classSession.create({
+          data: {
+            bookingId: old.bookingId,
+            periodId: old.periodId,
+            teacherId: old.teacherId,
+            studentId: old.studentId,
+            kind: old.kind,
+            status: old.status,
+            startsAt: move.startsAt,
+            endsAt: new Date(move.startsAt.getTime() + old.durationMinutes * 60_000),
+            durationMinutes: old.durationMinutes,
+            holdExpiresAt: old.holdExpiresAt,
+            replacesSessionId: old.id,
+          },
+          select: { id: true },
+        });
+        created.push(row.id);
+      } catch (error) {
+        if (isSlotConflict(error)) {
+          throw slotUnavailable(move.startsAt, error);
+        }
+        throw error;
+      }
+    }
+    return created;
   }
 }
 

@@ -22,6 +22,7 @@ import { AuditFacade } from '../../audit/index.js';
 import { IdentityFacade } from '../../identity/index.js';
 import { SettingsFacade } from '../../settings/index.js';
 import { StorageFacade } from '../../storage/index.js';
+import { reapplyAvailableFrom } from '../domain/application-policies.js';
 import { planApplicationTransition, REVIEWABLE_STATUSES } from '../domain/application-status.js';
 import { scoreInterview } from '../domain/interview-scoring.js';
 import {
@@ -72,6 +73,11 @@ export class ReviewUseCases {
     await this.prisma.$transaction(async (tx) => {
       await this.transition(application, to, { documentsRequestNote: note }, tx);
       await this.record(actor, 'teacher_application.documents_requested', id, tx, { note });
+      await this.events.publish(tx, 'teacher_application.documents_requested', {
+        applicationId: id,
+        userId: application.userId,
+        note,
+      });
     });
   }
 
@@ -135,18 +141,41 @@ export class ReviewUseCases {
   async reject(actor: Actor, id: string, reason: string): Promise<void> {
     const application = await this.load(id);
     const to = planApplicationTransition(application.status, 'reject');
+    const decidedAt = new Date();
+    const reapplyFrom = reapplyAvailableFrom(
+      { status: 'REJECTED', decidedAt },
+      await this.settings.get('teachers.reapplicationDays'),
+    );
     await this.prisma.$transaction(async (tx) => {
       await this.transition(
         application,
         to,
-        { decisionReason: reason, decidedById: actor.userId, decidedAt: new Date() },
+        { decisionReason: reason, decidedById: actor.userId, decidedAt },
         tx,
       );
-      await tx.interview.updateMany({
+      const cancelled = await tx.interview.updateManyAndReturn({
         where: { applicationId: id, status: 'SCHEDULED' },
         data: { status: 'CANCELLED', cancelReason: 'Application rejected' },
       });
       await this.record(actor, 'teacher_application.rejected', id, tx, { reason });
+      await this.events.publish(tx, 'teacher_application.rejected', {
+        applicationId: id,
+        userId: application.userId,
+        reason,
+        reapplyAvailableFrom: (reapplyFrom ?? decidedAt).toISOString(),
+      });
+      for (const interview of cancelled) {
+        await this.events.publish(tx, 'interview.cancelled', {
+          interviewId: interview.id,
+          applicationId: id,
+          applicantUserId: application.userId,
+          interviewerId: interview.interviewerId,
+          scheduledAt: interview.scheduledAt.toISOString(),
+          reason: 'Application rejected',
+          noShow: false,
+          byRejection: true,
+        });
+      }
     });
   }
 
@@ -194,7 +223,10 @@ export class ReviewUseCases {
           scheduledAt: body.scheduledAt,
           durationMinutes: body.durationMinutes,
           mode: body.mode,
-          meetingUrl: body.meetingUrl ?? null,
+          meetingUrl: body.mode === 'EXTERNAL_LINK' ? (body.meetingUrl ?? null) : null,
+          location: body.mode === 'IN_PERSON' ? (body.location ?? null) : null,
+          // The invitation is the event below, delivered with this transaction.
+          invitationSentAt: new Date(),
           createdById: actor.userId,
         },
         include: { assessment: true },
@@ -209,6 +241,10 @@ export class ReviewUseCases {
         applicantUserId: application.userId,
         interviewerId: body.interviewerId,
         scheduledAt: body.scheduledAt.toISOString(),
+        durationMinutes: created.durationMinutes,
+        mode: created.mode,
+        meetingUrl: created.meetingUrl,
+        location: created.location,
       });
       return created;
     });
@@ -216,17 +252,67 @@ export class ReviewUseCases {
   }
 
   async cancelInterview(actor: Actor, interviewId: string, reason: string): Promise<InterviewView> {
+    return this.endScheduledInterview(actor, interviewId, reason, false);
+  }
+
+  /**
+   * The applicant did not come (status NO_SHOW). Like a cancellation, the
+   * application goes back to review, so staff can reschedule or reject.
+   */
+  async markNoShow(actor: Actor, interviewId: string, note?: string): Promise<InterviewView> {
+    const interview = await this.loadScheduledInterview(interviewId);
+    if (interview.scheduledAt > new Date()) {
+      throw new InvalidStateError(
+        'interview-not-started',
+        'An interview can be marked as missed only after its start time.',
+      );
+    }
+    if (
+      interview.interviewerId !== actor.userId &&
+      !actor.permissions.has(Permission.TeachersApprove) &&
+      !actor.permissions.has(Permission.InterviewsManage)
+    ) {
+      throw new ForbiddenError(
+        'not-the-interviewer',
+        'Only the assigned interviewer can mark this interview as missed.',
+      );
+    }
+    return this.endScheduledInterview(actor, interviewId, note ?? 'Applicant did not attend', true);
+  }
+
+  private async endScheduledInterview(
+    actor: Actor,
+    interviewId: string,
+    reason: string,
+    noShow: boolean,
+  ): Promise<InterviewView> {
     const interview = await this.loadScheduledInterview(interviewId);
     const application = await this.load(interview.applicationId);
     const to = planApplicationTransition(application.status, 'cancelInterview');
     const updated = await this.prisma.$transaction(async (tx) => {
       const result = await tx.interview.update({
         where: { id: interviewId },
-        data: { status: 'CANCELLED', cancelReason: reason },
+        data: { status: noShow ? 'NO_SHOW' : 'CANCELLED', cancelReason: reason },
         include: { assessment: true },
       });
       await this.transition(application, to, {}, tx);
-      await this.record(actor, 'interview.cancelled', application.id, tx, { interviewId, reason });
+      await this.record(
+        actor,
+        noShow ? 'interview.no_show' : 'interview.cancelled',
+        application.id,
+        tx,
+        { interviewId, reason },
+      );
+      await this.events.publish(tx, 'interview.cancelled', {
+        interviewId,
+        applicationId: application.id,
+        applicantUserId: application.userId,
+        interviewerId: interview.interviewerId,
+        scheduledAt: interview.scheduledAt.toISOString(),
+        reason,
+        noShow,
+        byRejection: false,
+      });
       return result;
     });
     return toInterviewView(updated);

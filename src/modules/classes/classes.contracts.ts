@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { pageQuerySchema, pageSchema } from '../../common/http/pagination.js';
+import { DISPUTE_REASONS, EARLY_END_REASONS } from './domain/live-class.js';
 import {
   ParticipantRole,
   RescheduleStatus,
@@ -79,6 +80,22 @@ export const sessionSchema = z.object({
   monitoringNotice: z.literal(true),
   /** Whether an observer is in the room; null unless moderation.showObserverPresence is on. */
   observerPresent: z.boolean().nullable(),
+  /** Set when the Ustad ended the class before its scheduled end, with their reason. */
+  earlyEnd: z
+    .object({ at: instant, reason: z.enum(EARLY_END_REASONS), note: z.string().nullable() })
+    .nullable(),
+  /** A participant's dispute of the outcome, under staff review until resolved. */
+  dispute: z
+    .object({
+      disputedAt: instant,
+      reason: z.enum(DISPUTE_REASONS),
+      /** The outcome that was disputed. */
+      previousStatus: z.enum(SessionStatus),
+      byMe: z.boolean(),
+    })
+    .nullable(),
+  /** Until when the caller may dispute this outcome; null when they cannot. */
+  disputeUntil: instant.nullable(),
 });
 export type SessionView = z.infer<typeof sessionSchema>;
 
@@ -108,8 +125,96 @@ export const joinTokenSchema = z.object({
   expiresAt: instant,
   monitoringNotice: z.literal(true),
   showObserverPresence: z.boolean(),
+  /** The token allows a screen share (always for the Ustad; classes.learnerScreenShare for learners). */
+  canShareScreen: z.boolean(),
+  /** In-class chat is on (classes.chatEnabled). */
+  chatEnabled: z.boolean(),
 });
 export type JoinTokenView = z.infer<typeof joinTokenSchema>;
+
+// Live classroom --------------------------------------------------------------
+
+export const endClassSchema = z.object({
+  /** Required when the class ends before its scheduled end. */
+  reason: z.enum(EARLY_END_REASONS).optional(),
+  note: z.string().trim().min(1).max(500).optional(),
+});
+export type EndClassBody = z.infer<typeof endClassSchema>;
+
+/** Where the Ustad is in the lesson: a reference to open in one's own Mushaf, never text. */
+export const readingPositionInputSchema = z
+  .object({
+    surahNumber: z.int().min(1).max(114).nullable(),
+    /** The ayah being read now, highlighted for the learner. */
+    ayah: z.int().min(1).max(286).nullable(),
+    page: z.int().min(1).max(1027).nullable(),
+    juz: z.int().min(1).max(30).nullable(),
+  })
+  .refine((value) => value.ayah === null || value.surahNumber !== null, {
+    message: 'An ayah needs its surah.',
+    path: ['ayah'],
+  });
+export type ReadingPositionInput = z.infer<typeof readingPositionInputSchema>;
+export const readingPositionSchema = z.object({
+  surahNumber: z.int().nullable(),
+  ayah: z.int().nullable(),
+  page: z.int().nullable(),
+  juz: z.int().nullable(),
+  updatedAt: instant,
+  /** Orders messages that arrive out of order; larger is newer. */
+  seq: z.int(),
+});
+export type ReadingPositionView = z.infer<typeof readingPositionSchema>;
+export const readingPositionResponseSchema = z.object({
+  position: readingPositionSchema.nullable(),
+});
+
+export const chatSendSchema = z.object({
+  /** Made by the client, so a retried send is stored once. */
+  clientId: z.string().trim().min(8).max(64),
+  body: z.string().trim().min(1).max(1000),
+});
+export type ChatSendBody = z.infer<typeof chatSendSchema>;
+export const chatMessageSchema = z.object({
+  id,
+  sessionId: id,
+  clientId: z.string(),
+  senderId: id,
+  senderRole: z.enum(ParticipantRole),
+  senderName: z.string(),
+  body: z.string(),
+  sentAt: instant,
+});
+export type ChatMessageView = z.infer<typeof chatMessageSchema>;
+export const chatListSchema = z.object({ items: z.array(chatMessageSchema) });
+
+export const presencePingSchema = z.object({ participantSid: z.string().trim().min(2).max(64) });
+export type PresencePingBody = z.infer<typeof presencePingSchema>;
+
+export const joinAttemptSchema = z.object({
+  outcome: z.enum(['CONNECTED', 'FAILED']),
+  joinMs: z.int().min(0).max(600_000).optional(),
+  errorCode: z.string().trim().max(80).optional(),
+  candidateType: z.enum(['host', 'srflx', 'prflx', 'relay']).optional(),
+  protocol: z.enum(['udp', 'tcp', 'tls']).optional(),
+  networkVerdict: z.enum(['good', 'fair', 'weak', 'failed']).optional(),
+  attemptedAt: dateTimeInput,
+});
+export type JoinAttemptBody = z.infer<typeof joinAttemptSchema>;
+
+export const networkTestSchema = z.object({
+  url: z.string(),
+  token: z.string(),
+  room: z.string(),
+  expiresAt: instant,
+});
+export type NetworkTestView = z.infer<typeof networkTestSchema>;
+
+export const disputeSchema = z.object({
+  reason: z.enum(DISPUTE_REASONS),
+  details: z.string().trim().min(10).max(4000),
+});
+export type DisputeBody = z.infer<typeof disputeSchema>;
 
 export const qualitySampleSchema = z.object({
   sampledAt: dateTimeInput,
@@ -164,10 +269,29 @@ export type ObserverTokenView = z.infer<typeof observerTokenSchema>;
 export const monitoringNotesSchema = z.object({ notes: z.string().trim().min(1).max(4000) });
 export const terminateSchema = z.object({ reason: z.string().trim().min(10).max(1000) });
 export const escalateSchema = z.object({ summary: z.string().trim().min(10).max(4000) });
-export const resolveSchema = z.object({
-  outcome: z.enum(['COMPLETED', 'CANCELLED']),
-  reason: z.string().trim().min(3).max(1000),
-});
+/**
+ * Ending an observation may carry the moderator's structured evaluation of
+ * the class, 1 to 5, an input of the Ustad quality score (PRD §21).
+ */
+export const endObservationSchema = z
+  .strictObject({ evaluation: z.int().min(1).max(5).optional() })
+  .optional();
+export type EndObservationBody = z.infer<typeof endObservationSchema>;
+export const resolveSchema = z
+  .object({
+    /** RESTORE keeps a disputed class's original outcome. */
+    outcome: z.enum(['COMPLETED', 'CANCELLED', 'RESTORE']),
+    reason: z.string().trim().min(3).max(1000),
+    /**
+     * With CANCELLED: return the class's paid share to the payer as class
+     * credit (for example the Ustad was absent and no replacement is held).
+     */
+    creditLearner: z.boolean().optional(),
+  })
+  .refine((body) => !body.creditLearner || body.outcome === 'CANCELLED', {
+    path: ['creditLearner'],
+    message: 'Credit applies only to a class resolved as cancelled.',
+  });
 export type ResolveBody = z.infer<typeof resolveSchema>;
 
 export const monitoringLogSchema = z.object({
@@ -184,6 +308,8 @@ export const monitoringLogSchema = z.object({
   /** First safeguarding escalation from this observation, and its ticket. */
   escalatedAt: instant.nullable(),
   escalationTicketId: id.nullable(),
+  /** The moderator's evaluation of the class, 1 to 5, given when ending. */
+  evaluationScore: z.int().nullable(),
 });
 export type MonitoringLogView = z.infer<typeof monitoringLogSchema>;
 
@@ -253,6 +379,21 @@ export const adminSessionSchema = z.object({
   attendance: attendanceSchema,
   cancelReason: z.string().nullable(),
   cancelledAt: instant.nullable(),
+  /** The Ustad ended the class from the room before its scheduled end. */
+  earlyEnd: z
+    .object({ at: instant, reason: z.enum(EARLY_END_REASONS), note: z.string().nullable() })
+    .nullable(),
+  /** A participant's dispute, resolved like any class under review. */
+  dispute: z
+    .object({
+      disputedAt: instant,
+      disputedById: id,
+      reason: z.enum(DISPUTE_REASONS),
+      details: z.string(),
+      previousStatus: z.enum(SessionStatus),
+      ticketId: id.nullable(),
+    })
+    .nullable(),
   createdAt: instant,
 });
 export type AdminSessionView = z.infer<typeof adminSessionSchema>;

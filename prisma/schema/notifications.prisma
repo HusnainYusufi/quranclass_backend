@@ -45,23 +45,30 @@ enum NotificationChannel {
 /// One attempt to deliver one message on one channel. `dedupeKey` stops
 /// repeats, for example "reminder:<session id>:30:EMAIL".
 model DeliveryLog {
-  id            String              @id @default(uuid(7)) @db.Uuid
-  userId        String              @map("user_id") @db.Uuid
-  channel       NotificationChannel
-  templateKey   String              @map("template_key")
-  locale        PreferredLanguage
-  dedupeKey     String              @unique @map("dedupe_key")
-  status        DeliveryStatus      @default(QUEUED)
-  attempts      Int                 @default(0) @db.SmallInt
-  lastError     String?             @map("last_error")
-  payload       Json?
-  nextAttemptAt DateTime            @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
-  sentAt        DateTime?           @map("sent_at") @db.Timestamptz(3)
-  createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String              @id @default(uuid(7)) @db.Uuid
+  userId         String              @map("user_id") @db.Uuid
+  channel        NotificationChannel
+  templateKey    String              @map("template_key")
+  locale         PreferredLanguage
+  dedupeKey      String              @unique @map("dedupe_key")
+  status         DeliveryStatus      @default(QUEUED)
+  attempts       Int                 @default(0) @db.SmallInt
+  lastError      String?             @map("last_error")
+  payload        Json?
+  nextAttemptAt  DateTime            @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
+  /// Provider message ID (Twilio "SM..."), matched by delivery-status callbacks.
+  providerRef    String?             @map("provider_ref")
+  /// Last status the provider reported, for example "delivered" or "undelivered".
+  providerStatus String?             @map("provider_status")
+  /// When the provider confirmed delivery to the handset.
+  deliveredAt    DateTime?           @map("delivered_at") @db.Timestamptz(3)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([status, nextAttemptAt])
   @@index([userId, createdAt])
+  @@index([providerRef])
   @@map("delivery_logs")
 }
 
@@ -70,4 +77,47 @@ enum DeliveryStatus {
   SENT
   FAILED
   SKIPPED
+}
+
+/// Staff edits of a built-in template (PRD §18 "Notifications/templates",
+/// §19). Append-only: every save adds a version, and the newest version per
+/// template and language wins. A `reset` version returns that language to the
+/// built-in text, which keeps the history intact.
+model NotificationTemplateOverride {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  templateKey String            @map("template_key")
+  locale      PreferredLanguage
+  version     Int
+  /// Null on a reset version.
+  title       String?
+  /// Null on a reset version.
+  body        String?
+  reset       Boolean           @default(false)
+  createdById String            @map("created_by_id") @db.Uuid
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([templateKey, locale, version])
+  @@map("notification_template_overrides")
+}
+
+/// One browser's Web Push subscription (PRD §19). The push service may expire
+/// it at any time; a 404/410 from the service deletes it.
+model PushSubscription {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  /// Push service URL; unique per browser profile.
+  endpoint      String    @unique
+  p256dh        String
+  auth          String
+  userAgent     String?   @map("user_agent")
+  /// From the browser's PushSubscription.expirationTime, when it gives one.
+  expiresAt     DateTime? @map("expires_at") @db.Timestamptz(3)
+  /// Consecutive failed sends; the cleanup job removes subscriptions that keep failing.
+  failures      Int       @default(0) @db.SmallInt
+  lastSuccessAt DateTime? @map("last_success_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([userId])
+  @@map("push_subscriptions")
 }

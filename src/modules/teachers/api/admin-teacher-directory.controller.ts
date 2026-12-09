@@ -26,6 +26,7 @@ import {
   Permission.BookingsManage,
   Permission.PaymentsVerify,
   Permission.PayoutsManage,
+  Permission.RefundsManage,
   Permission.ReportsRead,
 )
 @Controller('admin/teacher-directory')

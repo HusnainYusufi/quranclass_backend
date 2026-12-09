@@ -1,0 +1,3 @@
+# TURN over TLS on 443: the classroom's fallback on networks that block UDP.
+- targets:
+    - turn.quranclass.example:443

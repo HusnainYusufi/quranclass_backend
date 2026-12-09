@@ -6,7 +6,8 @@ describe('PortalLinks', () => {
     const id = '01a24c22-ee84-778d-8b80-53aa11e55dc5';
     for (const build of Object.values(PortalLinks)) {
       const path = build(id);
-      expect(path).toMatch(/^\/(app|admin|classroom)(\/|$)/);
+      // /contact: for people who cannot sign in (a suspended or closed account).
+      expect(path).toMatch(/^\/(app|admin|classroom|contact)(\/|$)/);
       expect(path).not.toMatch(/^\/(en|ur)\//);
       expect(path).not.toContain('undefined');
     }

@@ -1,5 +1,7 @@
 import { type ArgumentsHost, Catch, type ExceptionFilter, Logger } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import type { Request, Response } from 'express';
+import { redactSecretPaths } from '../http/redact-url.js';
 import { toProblemDetails } from './problem-details.js';
 
 /**
@@ -17,7 +19,12 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const problem = { ...toProblemDetails(exception), instance: request.originalUrl };
 
     if (problem.status >= 500) {
-      this.logger.error({ err: exception, problem }, 'Request failed');
+      // Only unexpected failures go to Sentry; 4xx problems are the API working as designed.
+      Sentry.captureException(exception, { tags: { problem: problem.code } });
+      this.logger.error(
+        { err: exception, problem: { ...problem, instance: redactSecretPaths(problem.instance) } },
+        'Request failed',
+      );
     }
     if (response.headersSent) {
       return;

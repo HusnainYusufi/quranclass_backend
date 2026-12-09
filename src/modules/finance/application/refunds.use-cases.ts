@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { Actor } from '../../../common/auth/principal.js';
 import {
   ConflictError,
+  ForbiddenError,
   InvalidInputError,
   InvalidStateError,
   NotFoundError,
@@ -11,14 +12,16 @@ import type { Prisma } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService, type Tx } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
+import { IdentityFacade } from '../../identity/index.js';
 import {
+  cashRefundableMinor,
   REFUNDABLE_STATUSES,
-  refundableMinor,
   statusAfterRefund,
 } from '../domain/invoice-rules.js';
-import { refundPaidJournal } from '../domain/journals.js';
+import { refundPaidJournal, splitRefund } from '../domain/journals.js';
 import type { MarkRefundPaidBody, RefundListQuery, RefundView } from '../finance.contracts.js';
 import { LedgerWriter } from '../infrastructure/ledger.writer.js';
+import { DeferredRevenue } from './deferred-revenue.js';
 import { toRefundView } from './views.js';
 
 const withInvoice = {
@@ -33,6 +36,19 @@ export interface NewRefund {
   readonly createdById: string;
 }
 
+/**
+ * Separation of duties: staff never create or pay out a refund on an invoice
+ * they paid themselves.
+ */
+function assertNotOwnRefund(staffUserId: string, payerId: string): void {
+  if (staffUserId === payerId) {
+    throw new ForbiddenError(
+      'own-refund',
+      'You cannot refund your own invoice. Ask another finance colleague.',
+    );
+  }
+}
+
 /** Money returned to payers (PRD §20). Created PENDING, then marked paid by finance. */
 @Injectable()
 export class RefundsUseCases {
@@ -41,9 +57,15 @@ export class RefundsUseCases {
     private readonly ledger: LedgerWriter,
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
+    private readonly deferred: DeferredRevenue,
+    private readonly identity: IdentityFacade,
   ) {}
 
-  /** In the caller's transaction. The invoice row is locked so refunds never exceed what was paid. */
+  /**
+   * In the caller's transaction. The invoice row is locked so refunds never
+   * exceed what was paid in cash (credit used on the invoice goes back as
+   * credit, not cash).
+   */
   async create(tx: Tx, input: NewRefund): Promise<string> {
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
       throw new InvalidInputError('refund-amount-invalid', 'The refund amount must be positive.');
@@ -53,6 +75,7 @@ export class RefundsUseCases {
     if (!invoice) {
       throw new NotFoundError('invoice-not-found', 'The invoice does not exist.');
     }
+    assertNotOwnRefund(input.createdById, invoice.payerId);
     if (!REFUNDABLE_STATUSES.includes(invoice.status)) {
       throw new InvalidStateError(
         'invoice-not-refundable',
@@ -66,11 +89,7 @@ export class RefundsUseCases {
       where: { invoiceId: invoice.id, status: 'PENDING' },
       _sum: { amountMinor: true },
     });
-    const room = refundableMinor(
-      invoice.totalMinor,
-      invoice.refundedMinor,
-      pending._sum.amountMinor ?? 0,
-    );
+    const room = cashRefundableMinor(invoice, pending._sum.amountMinor ?? 0);
     if (input.amountMinor > room) {
       throw new InvalidInputError(
         'refund-exceeds-paid',
@@ -113,6 +132,17 @@ export class RefundsUseCases {
     const rows = await this.prisma.refund.findMany({
       where: {
         ...(query.status ? { status: query.status } : {}),
+        ...(query.q
+          ? {
+              OR: [
+                { reference: { contains: query.q, mode: 'insensitive' as const } },
+                { invoice: { number: { contains: query.q, mode: 'insensitive' as const } } },
+                {
+                  invoice: { payerId: { in: await this.identity.findUserIdsMatching(query.q) } },
+                },
+              ],
+            }
+          : {}),
         ...(query.cursor ? { id: { gt: query.cursor } } : {}),
       },
       include: withInvoice,
@@ -134,16 +164,26 @@ export class RefundsUseCases {
     return toRefundView(refund);
   }
 
-  /** Finance sent the money back: invoice refunded totals, ledger and an event. */
+  /**
+   * Finance sent the money back: invoice refunded totals, ledger and an
+   * event. The share for classes already delivered is charged to platform
+   * revenue, so deferred revenue never goes negative (the Ustad keeps their
+   * earning unless finance approves a clawback adjustment).
+   */
   async markPaid(actor: Actor, refundId: string, body: MarkRefundPaidBody): Promise<RefundView> {
+    if (body.paidFromAccountId) {
+      await this.requireAccount(body.paidFromAccountId);
+    }
     await this.prisma.$transaction(async (tx) => {
       const refund = await this.pending(tx, refundId);
       await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${refund.invoiceId}::uuid FOR UPDATE`;
       const invoice = await tx.invoice.findUniqueOrThrow({ where: { id: refund.invoiceId } });
+      assertNotOwnRefund(actor.userId, invoice.payerId);
       const refundedMinor = invoice.refundedMinor + refund.amountMinor;
-      if (refundedMinor > invoice.totalMinor) {
+      if (refundedMinor + invoice.creditReturnedMinor > invoice.totalMinor) {
         throw new InvalidStateError('refund-exceeds-paid', 'The refund is more than was paid.');
       }
+      const split = splitRefund(refund.amountMinor, await this.deferred.forInvoice(tx, invoice.id));
       const { count } = await tx.refund.updateMany({
         where: { id: refundId, status: 'PENDING' },
         data: {
@@ -152,6 +192,8 @@ export class RefundsUseCases {
           reference: body.reference,
           paidById: actor.userId,
           paidAt: new Date(),
+          paidFromAccountId: body.paidFromAccountId ?? null,
+          deliveredMinor: split.deliveredMinor,
         },
       });
       if (count === 0) {
@@ -159,7 +201,13 @@ export class RefundsUseCases {
       }
       await tx.invoice.update({
         where: { id: invoice.id },
-        data: { refundedMinor, status: statusAfterRefund(invoice.totalMinor, refundedMinor) },
+        data: {
+          refundedMinor,
+          status: statusAfterRefund(
+            invoice.totalMinor,
+            refundedMinor + invoice.creditReturnedMinor,
+          ),
+        },
       });
       await this.ledger.post(
         tx,
@@ -168,6 +216,7 @@ export class RefundsUseCases {
           amountMinor: refund.amountMinor,
           currency: refund.currency,
           invoiceNumber: invoice.number,
+          deliveredMinor: split.deliveredMinor,
         }),
         actor.userId,
       );
@@ -180,6 +229,8 @@ export class RefundsUseCases {
       await this.record(actor.userId, 'refund.paid', refundId, tx, {
         method: body.method,
         reference: body.reference,
+        deliveredMinor: split.deliveredMinor,
+        paidFromAccountId: body.paidFromAccountId ?? null,
       });
     });
     return this.get(refundId);
@@ -198,6 +249,16 @@ export class RefundsUseCases {
       await this.record(actor.userId, 'refund.cancelled', refundId, tx, { reason });
     });
     return this.get(refundId);
+  }
+
+  private async requireAccount(accountId: string): Promise<void> {
+    const account = await this.prisma.paymentAccount.findUnique({
+      where: { id: accountId },
+      select: { id: true },
+    });
+    if (!account) {
+      throw new NotFoundError('payment-account-not-found', 'The payment account does not exist.');
+    }
   }
 
   private async pending(tx: Tx, refundId: string) {

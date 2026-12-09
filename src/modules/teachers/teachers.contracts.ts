@@ -21,6 +21,7 @@ import {
   VerificationType,
 } from '../../generated/prisma/enums.js';
 import { countrySchema, pastDateSchema, phoneSchema } from '../identity/index.js';
+import { CATALOG_SORTS, DAY_PART_KEYS, type DayPart, WEEKDAYS } from './domain/catalog-search.js';
 
 const unique = <T>(values: T[]): T[] => [...new Set(values)];
 
@@ -88,16 +89,45 @@ export type TeacherPublicProfile = z.infer<typeof teacherPublicProfileSchema>;
 
 const booleanQuery = z.enum(['true', 'false']).transform((value) => value === 'true');
 
-export const catalogQuerySchema = pageQuerySchema.extend({
+/** "MON,WED" or repeated params; upper-cased, de-duplicated. */
+function csvEnum<const T extends readonly [string, ...string[]]>(values: T) {
+  return z
+    .union([z.string(), z.array(z.string())])
+    .transform((input) =>
+      (Array.isArray(input) ? input : [input])
+        .flatMap((part) => part.split(','))
+        .map((part) => part.trim().toUpperCase())
+        .filter((part) => part.length > 0),
+    )
+    .pipe(z.array(z.enum(values)).min(1).max(values.length))
+    .transform(unique);
+}
+
+/**
+ * Marketplace search (PRD §7, AC-07). Unknown parameters are refused (400),
+ * so a misspelt filter never silently returns the unfiltered list.
+ * `days` and `times` are read in `tz` (the searcher's zone, default Asia/Karachi)
+ * and match Ustads whose weekly windows hold at least one 30-minute class then.
+ */
+export const catalogQuerySchema = z.strictObject({
+  ...pageQuerySchema.shape,
   q: z.string().trim().min(1).max(80).optional(),
   specialization: z.enum(Specialization).optional(),
   language: languageSchema.optional(),
   gender: z.enum(Gender).optional(),
   rank: publicRankSchema.optional(),
   minExperience: z.coerce.number().int().min(0).max(80).optional(),
+  /** Average rating from 1 to 5; Ustads without ratings are left out. */
+  minRating: z.coerce.number().min(1).max(5).multipleOf(0.5).optional(),
+  minHourlyFeeMinor: z.coerce.number().int().min(0).optional(),
   maxHourlyFeeMinor: z.coerce.number().int().min(0).optional(),
+  minMonthlyFeeMinor: z.coerce.number().int().min(0).optional(),
   maxMonthlyFeeMinor: z.coerce.number().int().min(0).optional(),
+  days: csvEnum(WEEKDAYS).optional(),
+  times: csvEnum(DAY_PART_KEYS as [DayPart, ...DayPart[]]).optional(),
+  tz: timeZoneSchema.default('Asia/Karachi'),
   trial: booleanQuery.optional(),
+  sort: z.enum(CATALOG_SORTS).default('recommended'),
 });
 
 export type CatalogQuery = z.infer<typeof catalogQuerySchema>;
@@ -247,6 +277,8 @@ const interviewSlotSchema = z.object({
   durationMinutes: z.int(),
   mode: z.enum(InterviewMode),
   meetingUrl: z.string().nullable(),
+  /** Address of an IN_PERSON interview. */
+  location: z.string().nullable(),
   status: z.enum(InterviewStatus),
 });
 
@@ -378,6 +410,8 @@ export type ApplicationSummary = z.infer<typeof applicationSummarySchema>;
 
 export const applicationListQuerySchema = pageQuerySchema.extend({
   status: z.enum(ApplicationStatus).optional(),
+  /** Names, emails, phones and reference numbers (PRD §18 searchable tables). */
+  q: z.string().trim().min(2).max(100).optional(),
 });
 
 export type ApplicationListQuery = z.infer<typeof applicationListQuerySchema>;
@@ -406,10 +440,15 @@ export const scheduleInterviewSchema = z
     durationMinutes: z.int().min(10).max(240).default(45),
     mode: z.enum(InterviewMode),
     meetingUrl: z.url({ protocol: /^https$/ }).optional(),
+    location: z.string().trim().min(3).max(300).optional(),
   })
   .refine((body) => body.mode !== 'EXTERNAL_LINK' || body.meetingUrl !== undefined, {
     path: ['meetingUrl'],
     message: 'A meeting link is required for external interviews.',
+  })
+  .refine((body) => body.mode !== 'IN_PERSON' || body.location !== undefined, {
+    path: ['location'],
+    message: 'An address is required for in-person interviews.',
   });
 
 export type ScheduleInterviewBody = z.infer<typeof scheduleInterviewSchema>;
@@ -547,6 +586,8 @@ export const adminInterviewSchema = interviewSchema.extend({
   teacherId: z.uuid(),
   applicantName: z.string(),
   applicationStatus: z.enum(ApplicationStatus),
+  /** The interviewer's name, or null when the account has none. */
+  interviewerName: z.string().nullable(),
 });
 
 export const adminInterviewPageSchema = pageSchema(adminInterviewSchema);

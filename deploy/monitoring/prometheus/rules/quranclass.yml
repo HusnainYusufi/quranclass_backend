@@ -1,0 +1,176 @@
+# Alert rules (docs/ops/observability.md lists who acts on each one).
+# severity: page = act now (a class or payment is affected); ticket = same day.
+
+groups:
+  - name: availability
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: 'API instance {{ $labels.instance }} is not answering /metrics'
+          runbook: docs/ops/deployment.md#rollback
+
+      - alert: WorkerDown
+        expr: absent(up{job="worker"} == 1)
+        for: 3m
+        labels: { severity: page }
+        annotations:
+          summary: 'No background worker is running: no notifications, holds or payouts are processed'
+
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: 'Keycloak is down: nobody can sign in'
+
+      - alert: LiveKitDown
+        expr: up{job="livekit"} == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: 'LiveKit media server is down: live classes cannot start or reconnect'
+
+      - alert: PublicEndpointDown
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: '{{ $labels.instance }} fails from the outside'
+
+      - alert: TurnTlsUnreachable
+        expr: probe_success{job="blackbox-tcp"} == 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: 'TURN over TLS ({{ $labels.instance }}) is unreachable: learners on UDP-blocking networks cannot join classes'
+
+      - alert: CertificateExpiresSoon
+        expr: probe_ssl_earliest_cert_expiry - time() < 14 * 24 * 3600
+        for: 1h
+        labels: { severity: ticket }
+        annotations:
+          summary: 'TLS certificate for {{ $labels.instance }} expires in under 14 days'
+
+  - name: api
+    rules:
+      - record: job:http_requests:rate5m
+        expr: sum by (job) (rate(http_requests_total[5m]))
+
+      - record: job:http_errors_5xx:ratio5m
+        expr: |
+          sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum by (job) (rate(http_requests_total[5m])), 1e-9)
+
+      - alert: ApiHighErrorRate
+        expr: job:http_errors_5xx:ratio5m{job="api"} > 0.02 and job:http_requests:rate5m{job="api"} > 0.2
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: 'More than 2% of API requests fail with 5xx'
+
+      # PRD §29: API P95 within 500 ms.
+      - alert: ApiSlowP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="api", route!="unmatched", route!="/api/v1/webhooks/livekit"}[10m]))
+          ) > 0.5
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: 'API P95 latency above 500 ms for 15 minutes'
+
+      - alert: LiveKitWebhooksFailing
+        expr: sum(rate(http_requests_total{job="api", route="/api/v1/webhooks/livekit", status!~"2.."}[10m])) > 0
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: 'LiveKit webhooks are rejected or failing: attendance is not being recorded'
+
+  - name: background
+    rules:
+      - alert: OutboxBacklog
+        expr: max(quranclass_outbox_oldest_pending_age_seconds) > 300
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: 'Domain events wait more than 5 minutes: notifications, confirmations and earnings are delayed'
+
+      - alert: OutboxEventsFailed
+        expr: max(quranclass_outbox_events{state="failed"}) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $value }} outbox events gave up after 10 attempts and need a person (see Sentry and outbox_events.last_error)'
+
+      - alert: JobFailing
+        expr: sum by (job) (increase(quranclass_job_runs_total{outcome="failure"}[15m])) > 3
+        labels: { severity: ticket }
+        annotations:
+          summary: 'Background job {{ $labels.job }} failed more than 3 times in 15 minutes'
+
+      - alert: JobStalled
+        expr: |
+          (time() - max by (job) (quranclass_job_last_success_timestamp_seconds))
+            > 3 * max by (job) (quranclass_job_interval_seconds) + 120
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: 'Background job {{ $labels.job }} has not succeeded for over three intervals'
+
+  - name: database
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: 'PostgreSQL is not reachable from the exporter'
+
+      - alert: PostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: 'PostgreSQL uses more than 80% of max_connections'
+
+      # pgbackrest_exporter metrics; RPO 15 minutes, RTO 4 hours (PRD §29).
+      - alert: BackupTooOld
+        expr: min by (stanza) (pgbackrest_backup_since_last_completion_seconds) > 26 * 3600
+        for: 30m
+        labels: { severity: page }
+        annotations:
+          summary: 'No completed pgBackRest backup for {{ $labels.stanza }} in 26 hours'
+
+      - alert: BackupStanzaError
+        expr: pgbackrest_stanza_status != 0
+        for: 15m
+        labels: { severity: page }
+        annotations:
+          summary: 'pgBackRest reports a problem with stanza {{ $labels.stanza }} (WAL archiving may be failing)'
+
+  - name: hosts
+    rules:
+      - alert: DiskAlmostFull
+        expr: |
+          (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) < 0.15
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: '{{ $labels.machine }} {{ $labels.mountpoint }} has under 15% free space'
+
+      - alert: MemoryPressure
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.1
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $labels.machine }} has under 10% memory available'
+
+      - alert: CpuSaturated
+        expr: 1 - avg by (machine) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.9
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $labels.machine }} CPU above 90% for 15 minutes'

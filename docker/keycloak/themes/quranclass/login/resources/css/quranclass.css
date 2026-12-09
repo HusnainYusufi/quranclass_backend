@@ -1,0 +1,38 @@
+/*
+ * Quran Class brand on the Keycloak v2 (PatternFly 5) login pages:
+ * mushaf green for actions, cream paper, and a Nastaliq stack for Urdu.
+ * Colours mirror the portal tokens (quranclass_portal/docs/DESIGN.md).
+ */
+:root {
+  --qc-green: #174b36;
+  --qc-green-strong: #123d2c;
+  --qc-paper: #f8f8f3;
+  --pf-v5-global--primary-color--100: var(--qc-green);
+  --pf-v5-global--primary-color--200: var(--qc-green-strong);
+  --pf-v5-global--link--Color: var(--qc-green);
+  --pf-v5-global--link--Color--hover: var(--qc-green-strong);
+}
+
+.pf-v5-c-login,
+.pf-v5-c-login__container {
+  background-color: var(--qc-paper);
+}
+
+html[lang='ur'] body,
+html[lang='ur'] input,
+html[lang='ur'] select,
+html[lang='ur'] button,
+html[lang='ur'] textarea {
+  font-family: 'Noto Nastaliq Urdu', 'Jameel Noori Nastaleeq', 'Urdu Typesetting', serif;
+  line-height: 2;
+}
+
+/* Emails, passwords and codes stay left to right inside Urdu pages. */
+html[dir='rtl'] input[type='email'],
+html[dir='rtl'] input[type='password'],
+html[dir='rtl'] input[name='username'],
+html[dir='rtl'] input[name='otp'],
+html[dir='rtl'] input[name='totp'] {
+  direction: ltr;
+  text-align: right;
+}

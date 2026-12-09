@@ -1,0 +1,40 @@
+# Backend API. Browsers reach it directly only for Ustad photos and videos
+# (redirects to presigned storage URLs) and LiveKit posts webhooks here; the
+# portal calls the API over the private Docker network (http://api:4000).
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name api.${DOMAIN};
+
+    include /etc/nginx/snippets/tls-origin.conf;
+    include /etc/nginx/snippets/hsts.conf;
+
+    # JSON bodies only; files go to object storage with presigned URLs.
+    client_max_body_size 1m;
+    limit_conn conn_ip 50;
+
+    # Prometheus scrapes /metrics over the private network, never from here.
+    location = /metrics {
+        return 404;
+    }
+
+    # OpenAPI is off in production; keep it unreachable even if switched on.
+    location ^~ /api/docs {
+        return 404;
+    }
+
+    # Signed by LiveKit (checked by the API); not rate limited, so a burst of
+    # join/leave events during a busy hour is never dropped.
+    location = /api/v1/webhooks/livekit {
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://api;
+    }
+
+    location / {
+        limit_req zone=api_ip burst=100 nodelay;
+        include /etc/nginx/snippets/proxy.conf;
+        proxy_pass http://api;
+    }
+}

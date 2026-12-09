@@ -42,6 +42,32 @@ export const updateTicketSchema = z
 
 export type UpdateTicketBody = z.infer<typeof updateTicketSchema>;
 
+/** One action on several tickets; each ticket succeeds or fails on its own. */
+export const bulkTicketsSchema = z.strictObject({
+  ids: z
+    .array(z.uuid())
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, { message: 'IDs must be unique.' }),
+  action: z.enum(['resolve', 'close', 'assign_me']),
+});
+export type BulkTicketsBody = z.infer<typeof bulkTicketsSchema>;
+
+export const bulkTicketsResultSchema = z.object({
+  results: z.array(z.object({ id: z.uuid(), ok: z.boolean(), code: z.string().nullable() })),
+});
+export type BulkTicketsResultView = z.infer<typeof bulkTicketsResultSchema>;
+
+/** Categories whose finding feeds the Ustad quality score (PRD §21). */
+export const COMPLAINT_CATEGORIES = ['TEACHER_COMPLAINT', 'CHILD_SAFETY'] as const;
+
+/** Records whether a complaint was substantiated; null outcome clears it. */
+export const complaintOutcomeSchema = z.strictObject({
+  outcome: z.enum(['VERIFIED', 'NOT_VERIFIED']).nullable(),
+  note: z.string().trim().min(3).max(1_000).optional(),
+});
+export type ComplaintOutcomeBody = z.infer<typeof complaintOutcomeSchema>;
+
 export const myTicketsQuerySchema = pageQuerySchema.extend({
   status: z.enum(TicketStatus).optional(),
 });
@@ -54,6 +80,8 @@ export const staffTicketsQuerySchema = pageQuerySchema.extend({
   priority: z.enum(TicketPriority).optional(),
   /** A staff user ID, or "me", or "none" for unassigned tickets. */
   assignee: z.union([z.uuid(), z.literal('me'), z.literal('none')]).optional(),
+  /** Names, emails, phones and reference numbers (PRD §18 searchable tables). */
+  q: z.string().trim().min(2).max(100).optional(),
 });
 
 export type StaffTicketsQuery = z.infer<typeof staffTicketsQuerySchema>;
@@ -120,6 +148,15 @@ export const staffTicketDetailSchema = ticketDetailSchema.extend({
     phone: z.string().nullable(),
   }),
   assigneeName: z.string().nullable(),
+  /** Staff finding on a complaint; null until decided or for other categories. */
+  complaint: z
+    .object({
+      outcome: z.enum(['VERIFIED', 'NOT_VERIFIED']),
+      note: z.string().nullable(),
+      decidedById: z.uuid().nullable(),
+      decidedAt: z.iso.datetime().nullable(),
+    })
+    .nullable(),
   /** Same as requester.id and requester.fullName; matches the queue rows. */
   requesterId: z.uuid(),
   requesterName: z.string().nullable(),

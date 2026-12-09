@@ -1,0 +1,42 @@
+# Caddy on the media VPS (docs/MEDIA.md): one public 443 for both hosts.
+# Needs a Caddy build with the layer4 module, for example livekit/caddyl4.
+# Run: caddy run --config /etc/caddy.yaml --adapter yaml
+# Port 80 must be open for the ACME HTTP challenge.
+logging:
+  logs:
+    default:
+      level: INFO
+storage:
+  module: file_system
+  root: /data
+apps:
+  tls:
+    certificates:
+      automate:
+        - rtc.<DOMAIN>
+        - turn.<DOMAIN>
+  layer4:
+    servers:
+      main:
+        listen: [':443']
+        routes:
+          # TURN over TLS: Caddy ends TLS, LiveKit's TURN gets plain TCP.
+          - match:
+              - tls:
+                  sni: ['turn.<DOMAIN>']
+            handle:
+              - handler: tls
+              - handler: proxy
+                upstreams:
+                  - dial: ['localhost:5349']
+          # Signalling (wss) and the LiveKit HTTP API.
+          - match:
+              - tls:
+                  sni: ['rtc.<DOMAIN>']
+            handle:
+              - handler: tls
+                connection_policies:
+                  - alpn: ['http/1.1']
+              - handler: proxy
+                upstreams:
+                  - dial: ['localhost:7880']

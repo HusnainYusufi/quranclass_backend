@@ -1,4 +1,5 @@
 import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { Actor } from '../../../common/auth/principal.js';
 import {
   ConflictError,
@@ -24,6 +25,7 @@ import {
 import { FREED_STATUSES } from '../domain/session-status.js';
 import { isSlotConflict } from '../infrastructure/slot-conflict.js';
 import { SessionRepository } from '../infrastructure/session.repository.js';
+import { findScheduleGuard } from './schedule-guard.js';
 import { type SessionContext, SessionAccess } from './session-access.js';
 import { toReschedule } from './views.js';
 
@@ -43,6 +45,7 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
     private readonly events: EventBus,
     private readonly audit: AuditFacade,
     private readonly jobs: JobRunner,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -70,8 +73,12 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
     if (mode === 'replacement') {
       await this.assertNoReplacement(session.id);
     }
+    // The notice period is the one in the booking's accepted agreement (PRD §20).
+    const guard = findScheduleGuard(this.moduleRef);
     const [noticeHours, minLeadHours] = await Promise.all([
-      this.settings.get('cancellation.noticeHours'),
+      guard
+        ? guard.rescheduleNoticeHours(session.bookingId)
+        : this.settings.get('cancellation.noticeHours'),
       this.settings.get('booking.minLeadHours'),
     ]);
     const problem = proposalProblem({
@@ -89,6 +96,7 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
       });
     }
     await this.assertFree(session, body.proposedStartsAt);
+    await this.assertSchedulable(session, body.proposedStartsAt, side(context.role));
 
     try {
       const request = await this.prisma.$transaction(async (tx) => {
@@ -133,6 +141,12 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
     if (request.proposedStartsAt <= new Date()) {
       throw new InvalidStateError('reschedule-expired', 'The proposed time has already passed.');
     }
+    // Availability may have changed since the proposal; check it for the side that chose the time.
+    await this.assertSchedulable(
+      session,
+      request.proposedStartsAt,
+      side(context.role) === 'ustad' ? 'learner' : 'ustad',
+    );
     const endsAt = new Date(request.proposedStartsAt.getTime() + session.durationMinutes * 60_000);
     const now = new Date();
     try {
@@ -287,6 +301,35 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
     }
   }
 
+  /** The Ustad's availability, the learner's time off and other bookings' held times (PRD §8). */
+  private async assertSchedulable(
+    session: ClassSession,
+    startsAt: Date,
+    proposedBy: 'ustad' | 'learner',
+  ): Promise<void> {
+    const guard = findScheduleGuard(this.moduleRef);
+    if (!guard) {
+      return;
+    }
+    const endsAt = new Date(startsAt.getTime() + session.durationMinutes * 60_000);
+    const problem = await guard.moveProblem({
+      bookingId: session.bookingId,
+      teacherId: session.teacherId,
+      studentId: session.studentId,
+      startsAt,
+      endsAt,
+      proposedBy,
+    });
+    if (problem === 'slot-unavailable') {
+      throw slotUnavailable(startsAt);
+    }
+    if (problem) {
+      throw new InvalidInputError(problem, GUARD_MESSAGES[problem], {
+        startsAt: startsAt.toISOString(),
+      });
+    }
+  }
+
   private createReplacement(
     tx: Tx,
     session: ClassSession,
@@ -372,6 +415,11 @@ export class RescheduleUseCases implements OnApplicationBootstrap {
     );
   }
 }
+
+const GUARD_MESSAGES = {
+  'outside-availability': 'The Ustad is not available at that time.',
+  'learner-time-off': 'The learner is away at that time.',
+} as const;
 
 const PROBLEM_MESSAGES = {
   'reschedule-too-late': 'It is too close to the class to move it.',

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { Actor } from '../../../common/auth/principal.js';
-import { InvalidStateError } from '../../../common/errors/domain-error.js';
+import { InvalidStateError, NotFoundError } from '../../../common/errors/domain-error.js';
 import { type Page, toPage } from '../../../common/http/pagination.js';
 import type { Ticket } from '../../../generated/prisma/client.js';
 import { EventBus } from '../../../infrastructure/events/event-bus.js';
@@ -19,6 +20,7 @@ import type {
   TicketDetailView,
   TicketSummaryView,
 } from '../support.contracts.js';
+import { findLinkAccess, TICKET_BOOKING_ACCESS, TICKET_SESSION_ACCESS } from './ticket-links.js';
 import { TicketsService } from './tickets.service.js';
 import { toTicketDetail, toTicketSummary } from './views.js';
 
@@ -31,9 +33,11 @@ export class RequesterTicketsUseCases {
     private readonly service: TicketsService,
     private readonly storage: StorageFacade,
     private readonly events: EventBus,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   async create(actor: Actor, body: CreateTicketBody): Promise<TicketDetailView> {
+    await this.requireLinks(actor, body);
     await this.service.requireAttachments(actor.userId, body.attachmentIds);
     const ticket = await this.prisma.$transaction((tx) =>
       this.service.open(tx, {
@@ -103,6 +107,27 @@ export class RequesterTicketsUseCases {
   async attachmentUrl(actor: Actor, ticketId: string, fileId: string): Promise<string> {
     const ticket: Ticket = await this.service.loadForRequester(actor, ticketId);
     return this.service.attachmentUrl(actor, ticket, fileId, false);
+  }
+
+  /**
+   * A ticket may name only a class or booking the requester takes part in
+   * (a guardian counts for their child), so staff never act on a stranger's
+   * class from it. Others get the usual 404, so IDs reveal nothing. With no
+   * check available, linking is refused.
+   */
+  private async requireLinks(actor: Actor, body: CreateTicketBody): Promise<void> {
+    if (body.sessionId) {
+      const access = findLinkAccess(this.moduleRef, TICKET_SESSION_ACCESS);
+      if (!access || !(await access.canLink(actor, body.sessionId))) {
+        throw new NotFoundError('class-not-found', 'The class does not exist.');
+      }
+    }
+    if (body.bookingId) {
+      const access = findLinkAccess(this.moduleRef, TICKET_BOOKING_ACCESS);
+      if (!access || !(await access.canLink(actor, body.bookingId))) {
+        throw new NotFoundError('booking-not-found', 'The booking does not exist.');
+      }
+    }
   }
 
   private async detail(actor: Actor, ticketId: string): Promise<TicketDetailView> {

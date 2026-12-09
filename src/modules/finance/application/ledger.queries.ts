@@ -11,6 +11,7 @@ const ACCOUNTS: readonly LedgerAccount[] = [
   'TEACHER_PAYABLE',
   'PLATFORM_REVENUE',
   'REFUNDS_PAYABLE',
+  'CUSTOMER_CREDIT',
 ];
 
 /** Read side of the ledger for finance staff (ledger.read). */

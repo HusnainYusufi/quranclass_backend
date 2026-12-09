@@ -1,11 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NotFoundError } from '../../../common/errors/domain-error.js';
-import { type Page, toPage } from '../../../common/http/pagination.js';
+import type { Page } from '../../../common/http/pagination.js';
 import type { Env } from '../../../config/env.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { SettingsFacade } from '../../settings/index.js';
 import { StorageFacade } from '../../storage/index.js';
+import {
+  matchesSchedule,
+  meetsMinRating,
+  pageAfter,
+  type ScheduleFilter,
+  sortCandidates,
+  weekdayNumber,
+} from '../domain/catalog-search.js';
 import { TeacherRepository } from '../infrastructure/teacher.repository.js';
 import type { CatalogQuery, TeacherCard, TeacherPublicProfile } from '../teachers.contracts.js';
 import { type CardContext, toCard, toPublicProfile } from './views.js';
@@ -32,35 +40,48 @@ export class CatalogQueries {
 
   async list(query: CatalogQuery): Promise<Page<TeacherCard>> {
     const context = await this.context();
-    const where: Prisma.TeacherProfileWhereInput = {
-      status: 'ACTIVE',
-      ...(query.q ? { displayName: { contains: query.q, mode: 'insensitive' } } : {}),
-      ...(query.specialization ? { specializations: { has: query.specialization } } : {}),
-      ...(query.language ? { languages: { has: query.language } } : {}),
-      ...(query.gender ? { gender: query.gender } : {}),
-      ...(query.rank ? { rank: query.rank } : {}),
-      ...(query.minExperience !== undefined
-        ? { yearsExperience: { gte: query.minExperience } }
-        : {}),
-      ...(query.maxHourlyFeeMinor !== undefined
-        ? { hourlyRateMinor: { lte: query.maxHourlyFeeMinor } }
-        : {}),
-      ...(query.maxMonthlyFeeMinor !== undefined
-        ? { monthlyRateMinor: { lte: query.maxMonthlyFeeMinor } }
-        : {}),
-    };
-    if (query.trial === true) {
-      if (!context.trialEnabled) {
-        return { items: [], nextCursor: null };
-      }
-      where.offersTrial = true;
-    } else if (query.trial === false && context.trialEnabled) {
-      where.offersTrial = false;
+    if (query.trial === true && !context.trialEnabled) {
+      return { items: [], nextCursor: null };
     }
-    const rows = await this.teachers.list(where, query.cursor, query.limit);
-    const page = toPage(rows, query.limit);
+    // With reviews off, ratings neither filter, sort nor weigh the order.
+    const minRating = context.reviewsEnabled ? query.minRating : undefined;
+    const sort = !context.reviewsEnabled && query.sort === 'rating' ? 'recommended' : query.sort;
+    const scheduled = Boolean(query.days?.length || query.times?.length);
+    const found = await this.teachers.catalogCandidates(
+      catalogWhere({ ...query, minRating }, context.trialEnabled),
+      scheduled,
+    );
+    const candidates = context.reviewsEnabled
+      ? found
+      : found.map((candidate) => ({ ...candidate, ratingSum: 0, ratingCount: 0 }));
+    const schedule: ScheduleFilter = {
+      weekdays: (query.days ?? []).map(weekdayNumber),
+      parts: query.times ?? [],
+      timeZone: query.tz,
+    };
+    const now = new Date();
+    const matching = candidates.filter(
+      (candidate) =>
+        (minRating === undefined || meetsMinRating(candidate, minRating)) &&
+        (!scheduled ||
+          matchesSchedule(
+            'availabilityRules' in candidate ? candidate.availabilityRules : [],
+            schedule,
+            now,
+          )),
+    );
+    const page = pageAfter(sortCandidates(matching, sort), query.cursor, query.limit);
+    const rows = new Map(
+      (await this.teachers.findManyByIds(page.items.map((item) => item.id))).map((row) => [
+        row.id,
+        row,
+      ]),
+    );
     return {
-      items: page.items.map((teacher) => toCard(teacher, context)),
+      items: page.items.flatMap((item) => {
+        const row = rows.get(item.id);
+        return row ? [toCard(row, context)] : [];
+      }),
       nextCursor: page.nextCursor,
     };
   }
@@ -84,9 +105,37 @@ export class CatalogQueries {
   }
 
   private async context(): Promise<CardContext> {
-    return {
-      apiPublicUrl: this.apiPublicUrl,
-      trialEnabled: await this.settings.get('trial.enabled'),
-    };
+    const [trialEnabled, reviewsEnabled] = await Promise.all([
+      this.settings.get('trial.enabled'),
+      this.settings.isEnabled('reviews'),
+    ]);
+    return { apiPublicUrl: this.apiPublicUrl, trialEnabled, reviewsEnabled };
   }
+}
+
+/** The database part of a marketplace search: ACTIVE Ustads and the plain column filters. */
+export function catalogWhere(
+  query: CatalogQuery,
+  trialEnabled: boolean,
+): Prisma.TeacherProfileWhereInput {
+  const range = (min: number | undefined, max: number | undefined) =>
+    min === undefined && max === undefined
+      ? undefined
+      : { ...(min !== undefined ? { gte: min } : {}), ...(max !== undefined ? { lte: max } : {}) };
+  const hourly = range(query.minHourlyFeeMinor, query.maxHourlyFeeMinor);
+  const monthly = range(query.minMonthlyFeeMinor, query.maxMonthlyFeeMinor);
+  return {
+    status: 'ACTIVE',
+    ...(query.q ? { displayName: { contains: query.q, mode: 'insensitive' } } : {}),
+    ...(query.specialization ? { specializations: { has: query.specialization } } : {}),
+    ...(query.language ? { languages: { has: query.language } } : {}),
+    ...(query.gender ? { gender: query.gender } : {}),
+    ...(query.rank ? { rank: query.rank } : {}),
+    ...(query.minExperience !== undefined ? { yearsExperience: { gte: query.minExperience } } : {}),
+    ...(hourly ? { hourlyRateMinor: hourly } : {}),
+    ...(monthly ? { monthlyRateMinor: monthly } : {}),
+    ...(query.minRating !== undefined ? { ratingCount: { gt: 0 } } : {}),
+    ...(query.trial === true ? { offersTrial: true } : {}),
+    ...(query.trial === false && trialEnabled ? { offersTrial: false } : {}),
+  };
 }

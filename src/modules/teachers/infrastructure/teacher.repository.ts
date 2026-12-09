@@ -39,6 +39,40 @@ export class TeacherRepository {
     });
   }
 
+  /**
+   * The few columns marketplace search filters and sorts on, for every match
+   * of `where` (ACTIVE Ustads only, so a small set). Weekly windows only when
+   * a day or time filter needs them.
+   */
+  catalogCandidates(where: Prisma.TeacherProfileWhereInput, withWindows: boolean) {
+    return this.prisma.teacherProfile.findMany({
+      where,
+      select: {
+        id: true,
+        rank: true,
+        ratingSum: true,
+        ratingCount: true,
+        completedClasses: true,
+        yearsExperience: true,
+        hourlyRateMinor: true,
+        monthlyRateMinor: true,
+        publishedAt: true,
+        approvedAt: true,
+        ...(withWindows
+          ? {
+              availabilityRules: {
+                select: { weekday: true, startMinute: true, endMinute: true, timezone: true },
+              },
+            }
+          : {}),
+      },
+    });
+  }
+
+  findManyByIds(ids: readonly string[]): Promise<TeacherProfile[]> {
+    return this.prisma.teacherProfile.findMany({ where: { id: { in: [...ids] } } });
+  }
+
   upsertApplicant(userId: string, displayName: string, gender: TeacherProfile['gender'], tx: Tx) {
     return tx.teacherProfile.upsert({
       where: { userId },

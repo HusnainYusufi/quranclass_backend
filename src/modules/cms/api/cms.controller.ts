@@ -18,6 +18,10 @@ import {
   type FaqView,
   type LocaleQuery,
   localeQuerySchema,
+  type PageIndexQuery,
+  pageIndexQuerySchema,
+  type PageSummary,
+  pageSummarySchema,
   pageViewSchema,
   type PageView,
   slugSchema,
@@ -31,6 +35,12 @@ import {
 @Controller('cms')
 export class CmsController {
   constructor(private readonly cms: CmsQueries) {}
+
+  @Get('pages')
+  @ApiZodResponse(200, z.array(pageSummarySchema))
+  pages(@Query({ schema: pageIndexQuerySchema }) query: PageIndexQuery): Promise<PageSummary[]> {
+    return this.cms.pages(query.locale);
+  }
 
   @Get('pages/:slug')
   @ApiZodResponse(200, pageViewSchema)

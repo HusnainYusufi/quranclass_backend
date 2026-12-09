@@ -1,0 +1,39 @@
+// Module: announcements
+// Notices staff publish to dashboards, by audience and language (PRD §16).
+
+model Announcement {
+  id          String               @id @default(uuid(7)) @db.Uuid
+  title       String
+  titleUr     String?              @map("title_ur")
+  body        String
+  bodyUr      String?              @map("body_ur")
+  audience    AnnouncementAudience @default(EVERYONE)
+  /// "en" or "ur" shows it only to users of that language; null shows it to all.
+  locale      String?
+  status      AnnouncementStatus   @default(DRAFT)
+  pinned      Boolean              @default(false)
+  /// Shown from this instant (publishedAt when null) until endsAt.
+  startsAt    DateTime?            @map("starts_at") @db.Timestamptz(3)
+  endsAt      DateTime?            @map("ends_at") @db.Timestamptz(3)
+  publishedAt DateTime?            @map("published_at") @db.Timestamptz(3)
+  createdById String               @map("created_by_id") @db.Uuid
+  updatedById String?              @map("updated_by_id") @db.Uuid
+  createdAt   DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, audience])
+  @@map("announcements")
+}
+
+enum AnnouncementAudience {
+  EVERYONE
+  LEARNERS
+  PARENTS
+  USTADS
+}
+
+enum AnnouncementStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}

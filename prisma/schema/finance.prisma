@@ -19,6 +19,10 @@ model PaymentAccount {
   createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  payments Payment[]
+  refunds  Refund[]
+  payouts  Payout[]
+
   @@map("payment_accounts")
 }
 
@@ -31,27 +35,32 @@ enum PaymentMethod {
 }
 
 model Invoice {
-  id            String        @id @default(uuid(7)) @db.Uuid
+  id                  String        @id @default(uuid(7)) @db.Uuid
   /// Human-readable, for example INV-2026-000042.
-  number        String        @unique
-  payerId       String        @map("payer_id") @db.Uuid
-  bookingId     String?       @map("booking_id") @db.Uuid
-  periodId      String?       @unique @map("period_id") @db.Uuid
-  teacherId     String?       @map("teacher_id") @db.Uuid
-  description   String
-  subtotalMinor Int           @map("subtotal_minor")
-  discountMinor Int           @default(0) @map("discount_minor")
-  totalMinor    Int           @map("total_minor")
-  refundedMinor Int           @default(0) @map("refunded_minor")
-  currency      String        @default("PKR") @db.Char(3)
-  couponId      String?       @map("coupon_id") @db.Uuid
-  status        InvoiceStatus @default(UNPAID)
-  dueAt         DateTime      @map("due_at") @db.Timestamptz(3)
-  paidAt        DateTime?     @map("paid_at") @db.Timestamptz(3)
-  voidedAt      DateTime?     @map("voided_at") @db.Timestamptz(3)
-  voidReason    String?       @map("void_reason")
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  number              String        @unique
+  payerId             String        @map("payer_id") @db.Uuid
+  bookingId           String?       @map("booking_id") @db.Uuid
+  periodId            String?       @unique @map("period_id") @db.Uuid
+  teacherId           String?       @map("teacher_id") @db.Uuid
+  description         String
+  subtotalMinor       Int           @map("subtotal_minor")
+  discountMinor       Int           @default(0) @map("discount_minor")
+  totalMinor          Int           @map("total_minor")
+  /// Cash refunds paid back to the payer.
+  refundedMinor       Int           @default(0) @map("refunded_minor")
+  /// Class credit the payer used towards this invoice; the rest is paid in cash.
+  creditAppliedMinor  Int           @default(0) @map("credit_applied_minor")
+  /// Value of this invoice returned to the payer as class credit (cancellation, missed class).
+  creditReturnedMinor Int           @default(0) @map("credit_returned_minor")
+  currency            String        @default("PKR") @db.Char(3)
+  couponId            String?       @map("coupon_id") @db.Uuid
+  status              InvoiceStatus @default(UNPAID)
+  dueAt               DateTime      @map("due_at") @db.Timestamptz(3)
+  paidAt              DateTime?     @map("paid_at") @db.Timestamptz(3)
+  voidedAt            DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidReason          String?       @map("void_reason")
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   payer      User              @relation(fields: [payerId], references: [id])
   booking    Booking?          @relation(fields: [bookingId], references: [id])
@@ -60,6 +69,7 @@ model Invoice {
   payments   Payment[]
   refunds    Refund[]
   redemption CouponRedemption?
+  disputes   PaymentDispute[]
 
   @@index([payerId, createdAt])
   @@index([status, dueAt])
@@ -102,15 +112,21 @@ model Payment {
   rejectionReason     String?       @map("rejection_reason")
   verifiedById        String?       @map("verified_by_id") @db.Uuid
   verifiedAt          DateTime?     @map("verified_at") @db.Timestamptz(3)
+  /// The platform account the money was sent to (payer's choice, confirmed by finance), for reconciliation.
+  paymentAccountId    String?       @map("payment_account_id") @db.Uuid
+  /// When staff were alerted that verification is overdue (finance.verificationSlaHours).
+  escalatedAt         DateTime?     @map("escalated_at") @db.Timestamptz(3)
   createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  invoice   Invoice    @relation(fields: [invoiceId], references: [id])
-  payer     User       @relation(fields: [payerId], references: [id])
-  proofFile FileObject @relation(fields: [proofFileId], references: [id])
+  invoice        Invoice         @relation(fields: [invoiceId], references: [id])
+  payer          User            @relation(fields: [payerId], references: [id])
+  proofFile      FileObject      @relation(fields: [proofFileId], references: [id])
+  paymentAccount PaymentAccount? @relation(fields: [paymentAccountId], references: [id])
 
   @@index([status, createdAt])
   @@index([invoiceId])
+  @@index([paymentAccountId])
   @@map("payments")
 }
 
@@ -146,6 +162,10 @@ enum JournalKind {
   PAYOUT_PAID
   EARNING_REVERSED
   ADJUSTMENT
+  /// Paid value moved from deferred revenue to the payer's class credit.
+  CREDIT_ISSUED
+  /// Class credit used to pay an invoice.
+  CREDIT_APPLIED
 }
 
 /// Debit is positive, credit is negative. Each journal sums to zero; a
@@ -174,6 +194,8 @@ enum LedgerAccount {
   TEACHER_PAYABLE
   PLATFORM_REVENUE
   REFUNDS_PAYABLE
+  /// Class credit the platform owes payers (a liability, like deferred revenue).
+  CUSTOMER_CREDIT
 }
 
 /// Commission overrides. The most specific active rule wins: teacher + package,
@@ -202,12 +224,19 @@ enum CommissionScope {
   PACKAGE
 }
 
-/// The Ustad's share of one eligible session.
+/// The Ustad's share of one eligible session, or an approved balance
+/// adjustment (clawback or credit) that settles through the same payouts.
 model TeacherEarning {
   id                    String        @id @default(uuid(7)) @db.Uuid
   teacherId             String        @map("teacher_id") @db.Uuid
-  sessionId             String        @unique @map("session_id") @db.Uuid
-  bookingId             String        @map("booking_id") @db.Uuid
+  kind                  EarningKind   @default(SESSION)
+  /// Set for SESSION earnings.
+  sessionId             String?       @unique @map("session_id") @db.Uuid
+  bookingId             String?       @map("booking_id") @db.Uuid
+  /// Set for ADJUSTMENT rows; net is negative for a clawback.
+  adjustmentId          String?       @unique @map("adjustment_id") @db.Uuid
+  /// The open payment dispute that put this earning ON_HOLD, if any.
+  heldByDisputeId       String?       @map("held_by_dispute_id") @db.Uuid
   grossMinor            Int           @map("gross_minor")
   commissionBasisPoints Int           @map("commission_basis_points")
   commissionMinor       Int           @map("commission_minor")
@@ -220,12 +249,18 @@ model TeacherEarning {
   updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   teacher TeacherProfile @relation(fields: [teacherId], references: [id])
-  session ClassSession   @relation(fields: [sessionId], references: [id])
+  session ClassSession?  @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   payout  Payout?        @relation(fields: [payoutId], references: [id])
 
   @@index([teacherId, status])
   @@index([status, availableAt])
+  @@index([bookingId])
   @@map("teacher_earnings")
+}
+
+enum EarningKind {
+  SESSION
+  ADJUSTMENT
 }
 
 enum EarningStatus {
@@ -239,28 +274,34 @@ enum EarningStatus {
 
 /// A withdrawal: REQUESTED → APPROVED → PAID, or REJECTED / CANCELLED.
 model Payout {
-  id              String       @id @default(uuid(7)) @db.Uuid
-  teacherId       String       @map("teacher_id") @db.Uuid
-  payoutAccountId String       @map("payout_account_id") @db.Uuid
-  amountMinor     Int          @map("amount_minor")
-  currency        String       @default("PKR") @db.Char(3)
-  status          PayoutStatus @default(REQUESTED)
-  decidedById     String?      @map("decided_by_id") @db.Uuid
-  decidedAt       DateTime?    @map("decided_at") @db.Timestamptz(3)
-  rejectionReason String?      @map("rejection_reason")
-  paidById        String?      @map("paid_by_id") @db.Uuid
-  paidAt          DateTime?    @map("paid_at") @db.Timestamptz(3)
-  reference       String?
-  proofFileId     String?      @map("proof_file_id") @db.Uuid
-  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String       @id @default(uuid(7)) @db.Uuid
+  teacherId         String       @map("teacher_id") @db.Uuid
+  payoutAccountId   String       @map("payout_account_id") @db.Uuid
+  amountMinor       Int          @map("amount_minor")
+  currency          String       @default("PKR") @db.Char(3)
+  status            PayoutStatus @default(REQUESTED)
+  decidedById       String?      @map("decided_by_id") @db.Uuid
+  decidedAt         DateTime?    @map("decided_at") @db.Timestamptz(3)
+  rejectionReason   String?      @map("rejection_reason")
+  paidById          String?      @map("paid_by_id") @db.Uuid
+  paidAt            DateTime?    @map("paid_at") @db.Timestamptz(3)
+  reference         String?
+  proofFileId       String?      @map("proof_file_id") @db.Uuid
+  /// Settlement period the request belongs to (finance.settlementCycle), e.g. 2026-W50 or 2026-12.
+  cycleKey          String?      @map("cycle_key")
+  /// Platform account the payout was sent from, for reconciliation.
+  paidFromAccountId String?      @map("paid_from_account_id") @db.Uuid
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  teacher       TeacherProfile   @relation(fields: [teacherId], references: [id])
-  payoutAccount PayoutAccount    @relation(fields: [payoutAccountId], references: [id])
-  earnings      TeacherEarning[]
+  teacher         TeacherProfile   @relation(fields: [teacherId], references: [id])
+  payoutAccount   PayoutAccount    @relation(fields: [payoutAccountId], references: [id])
+  paidFromAccount PaymentAccount?  @relation(fields: [paidFromAccountId], references: [id])
+  earnings        TeacherEarning[]
 
   @@index([teacherId, createdAt])
   @@index([status, createdAt])
+  @@index([cycleKey, status])
   @@map("payouts")
 }
 
@@ -332,11 +373,16 @@ model Refund {
   reference             String?
   paidById              String?        @map("paid_by_id") @db.Uuid
   paidAt                DateTime?      @map("paid_at") @db.Timestamptz(3)
+  /// Platform account the refund was sent from, for reconciliation.
+  paidFromAccountId     String?        @map("paid_from_account_id") @db.Uuid
+  /// Part of the paid refund that covered classes already delivered (charged to platform revenue).
+  deliveredMinor        Int?           @map("delivered_minor")
   createdById           String         @map("created_by_id") @db.Uuid
   createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  invoice Invoice @relation(fields: [invoiceId], references: [id])
+  invoice         Invoice         @relation(fields: [invoiceId], references: [id])
+  paidFromAccount PaymentAccount? @relation(fields: [paidFromAccountId], references: [id])
 
   @@index([status, createdAt])
   @@map("refunds")
@@ -346,4 +392,134 @@ enum RefundStatus {
   PENDING
   PAID
   CANCELLED
+}
+
+/// A ledger correction outside the normal flows (PRD §9 "approved
+/// adjustments", AC-26). Maker-checker: one staff member requests it and a
+/// different one approves it; only then is the journal posted.
+model LedgerAdjustment {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  kind          AdjustmentKind
+  status        AdjustmentStatus @default(REQUESTED)
+  /// Ustad (teacher profile) for TEACHER_CLAWBACK and TEACHER_CREDIT.
+  teacherId     String?          @map("teacher_id") @db.Uuid
+  /// Payer (user) for PAYER_CREDIT.
+  payerId       String?          @map("payer_id") @db.Uuid
+  /// Positive. For CORRECTION, the total of the debit lines.
+  amountMinor   Int              @map("amount_minor")
+  currency      String           @default("PKR") @db.Char(3)
+  /// CORRECTION only: the balanced journal lines to post.
+  lines         Json?
+  reason        String
+  requestedById String           @map("requested_by_id") @db.Uuid
+  decidedById   String?          @map("decided_by_id") @db.Uuid
+  decidedAt     DateTime?        @map("decided_at") @db.Timestamptz(3)
+  decisionNote  String?          @map("decision_note")
+  journalId     String?          @map("journal_id") @db.Uuid
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([teacherId])
+  @@index([payerId])
+  @@map("ledger_adjustments")
+}
+
+enum AdjustmentKind {
+  /// The Ustad owes money back (overpaid earning): reduces their next withdrawal.
+  TEACHER_CLAWBACK
+  /// The platform owes the Ustad more (missed earning, goodwill).
+  TEACHER_CREDIT
+  /// Goodwill class credit to a payer.
+  PAYER_CREDIT
+  /// Free balanced lines between platform accounts (not Ustad or payer balances).
+  CORRECTION
+}
+
+enum AdjustmentStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// Class credit a payer holds (PRD §20 "refund or credit"). Append-only:
+/// positive rows add credit, negative rows use it. The balance is the sum.
+model CreditEntry {
+  id                    String          @id @default(uuid(7)) @db.Uuid
+  payerId               String          @map("payer_id") @db.Uuid
+  amountMinor           Int             @map("amount_minor")
+  currency              String          @default("PKR") @db.Char(3)
+  kind                  CreditEntryKind
+  /// Makes each grant or use idempotent, e.g. session/<id>.
+  referenceKey          String          @unique @map("reference_key")
+  invoiceId             String?         @map("invoice_id") @db.Uuid
+  sessionId             String?         @map("session_id") @db.Uuid
+  cancellationRequestId String?         @map("cancellation_request_id") @db.Uuid
+  adjustmentId          String?         @map("adjustment_id") @db.Uuid
+  note                  String?
+  createdById           String?         @map("created_by_id") @db.Uuid
+  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([payerId, createdAt])
+  @@index([invoiceId])
+  @@map("credit_entries")
+}
+
+enum CreditEntryKind {
+  /// Unused paid classes returned as credit when a booking is cancelled.
+  CANCELLATION
+  /// A paid class the Ustad did not deliver.
+  SESSION_NOT_DELIVERED
+  /// Classes whose time passed before the payment was verified.
+  LATE_VERIFICATION
+  /// Money received after the booking was released.
+  PAID_AFTER_RELEASE
+  /// Approved goodwill credit (a PAYER_CREDIT adjustment).
+  GOODWILL
+  /// Value returned when a payment dispute was resolved with credit.
+  DISPUTE
+  /// Credit used towards an invoice (negative).
+  APPLIED
+}
+
+/// A disputed payment (PRD §9 "Disputed"): the invoice is DISPUTED and the
+/// booking's unpaid-out earnings are ON_HOLD until staff resolve it.
+model PaymentDispute {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  invoiceId      String             @map("invoice_id") @db.Uuid
+  paymentId      String?            @map("payment_id") @db.Uuid
+  status         DisputeStatus      @default(OPEN)
+  reason         String
+  /// Invoice status before the dispute, restored when it is resolved.
+  previousStatus InvoiceStatus      @map("previous_status")
+  openedById     String             @map("opened_by_id") @db.Uuid
+  resolution     DisputeResolution?
+  resolutionNote String?            @map("resolution_note")
+  resolvedById   String?            @map("resolved_by_id") @db.Uuid
+  resolvedAt     DateTime?          @map("resolved_at") @db.Timestamptz(3)
+  /// Refund created by a REFUND resolution.
+  refundId       String?            @map("refund_id") @db.Uuid
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([invoiceId])
+  @@map("payment_disputes")
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+enum DisputeResolution {
+  /// The payment stands; nothing is returned.
+  NO_ACTION
+  /// Money goes back: a pending refund is created.
+  REFUND
+  /// The value goes back as class credit.
+  CREDIT
 }

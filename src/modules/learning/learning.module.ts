@@ -16,6 +16,13 @@ import {
   CurriculaController,
   CurriculumReviewController,
 } from './api/curricula.controller.js';
+import {
+  AdminHifzExamsController,
+  AdminMushafController,
+  HifzExamsController,
+  RevisionController,
+  StudentLmsController,
+} from './api/lms.controller.js';
 import { QuranController } from './api/quran.controller.js';
 import {
   AssignmentsController,
@@ -26,7 +33,13 @@ import { AssessmentUseCases } from './application/assessment.use-cases.js';
 import { AssignmentUseCases } from './application/assignment.use-cases.js';
 import { CertificateUseCases } from './application/certificate.use-cases.js';
 import { CurriculumUseCases } from './application/curriculum.use-cases.js';
+import { HifzExamUseCases } from './application/hifz-exam.use-cases.js';
+import { LearnerInsights } from './application/learner-insights.js';
 import { LearningAccess } from './application/learning-access.js';
+import { PlacementUseCases } from './application/placement.use-cases.js';
+import { QuranReaderUseCases } from './application/quran-reader.use-cases.js';
+import { RevisionUseCases } from './application/revision.use-cases.js';
+import { StudentInsightsQueries } from './application/student-insights.queries.js';
 import { ProgressQueries } from './application/progress.queries.js';
 import { QuranService } from './application/quran.service.js';
 import { LearningRepository } from './infrastructure/learning.repository.js';
@@ -52,6 +65,11 @@ import { LearningFacade } from './learning.facade.js';
     CertificatesController,
     AdminCertificatesController,
     AdminAssessmentsController,
+    StudentLmsController,
+    RevisionController,
+    HifzExamsController,
+    AdminHifzExamsController,
+    AdminMushafController,
   ],
   providers: [
     LearningRepository,
@@ -63,6 +81,12 @@ import { LearningFacade } from './learning.facade.js';
     AssessmentUseCases,
     ProgressQueries,
     CertificateUseCases,
+    LearnerInsights,
+    StudentInsightsQueries,
+    RevisionUseCases,
+    PlacementUseCases,
+    HifzExamUseCases,
+    QuranReaderUseCases,
     LearningFacade,
   ],
   exports: [LearningFacade],

@@ -21,6 +21,47 @@ export function channelsFor(
   );
 }
 
+export interface ChannelContext {
+  /** Channels the user turned off. */
+  readonly disabled: ReadonlySet<NotificationChannel>;
+  /** Channels the user turned on explicitly (opt-in channels need this). */
+  readonly enabled: ReadonlySet<NotificationChannel>;
+  /** The user has at least one browser subscribed to push. */
+  readonly hasPush: boolean;
+  /** Channels the platform can send on right now. */
+  readonly available: ReadonlySet<NotificationChannel>;
+}
+
+/** WhatsApp needs the user's explicit opt-in (WhatsApp Business policy). */
+export const OPT_IN_CHANNELS: ReadonlySet<NotificationChannel> = new Set(['WHATSAPP']);
+
+/**
+ * Channels for one message to one user. Push mirrors email (anything worth
+ * leaving the app for) and goes only to users with a subscribed browser;
+ * WhatsApp mirrors SMS (time-critical messages) and needs an opt-in.
+ */
+export function planChannels(
+  templateChannels: readonly NotificationChannel[],
+  context: ChannelContext,
+): NotificationChannel[] {
+  const wanted = new Set(templateChannels);
+  if (wanted.has('EMAIL') && context.hasPush) {
+    wanted.add('PUSH');
+  }
+  if (wanted.has('SMS')) {
+    wanted.add('WHATSAPP');
+  }
+  return [...wanted].filter((channel) => {
+    if (LOCKED_CHANNELS.has(channel)) {
+      return true;
+    }
+    if (!context.available.has(channel) || context.disabled.has(channel)) {
+      return false;
+    }
+    return !OPT_IN_CHANNELS.has(channel) || context.enabled.has(channel);
+  });
+}
+
 /** Stable deduplication key for one message to one user on one channel. */
 export function dedupeKey(base: string, userId: string, channel: NotificationChannel): string {
   return `${base}:${userId}:${channel}`;

@@ -11,6 +11,7 @@ import { ApiZodResponse } from '../../../common/http/api-zod-response.js';
 import type { Page } from '../../../common/http/pagination.js';
 import { AdminQueries } from '../application/admin.queries.js';
 import { ReviewUseCases } from '../application/review.use-cases.js';
+import { interviewNoShowSchema } from '../lifecycle.contracts.js';
 import {
   adminInterviewPageSchema,
   type AdminInterviewView,
@@ -63,6 +64,18 @@ export class AdminInterviewsController {
     @Body({ schema: reasonBodySchema }) body: z.infer<typeof reasonBodySchema>,
   ): Promise<InterviewView> {
     return this.review.cancelInterview(actor, interviewId, body.reason);
+  }
+
+  /** The applicant did not come; the application goes back to review. */
+  @Post(':id/no-show')
+  @HttpCode(200)
+  @ApiZodResponse(200, interviewSchema)
+  noShow(
+    @CurrentActor() actor: Actor,
+    @Param('id', { schema: z.uuid() }) interviewId: string,
+    @Body({ schema: interviewNoShowSchema }) body: z.infer<typeof interviewNoShowSchema>,
+  ): Promise<InterviewView> {
+    return this.review.markNoShow(actor, interviewId, body.note);
   }
 
   @Post(':id/assessment')

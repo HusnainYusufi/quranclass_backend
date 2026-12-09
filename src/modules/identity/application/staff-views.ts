@@ -70,5 +70,8 @@ export function toAdminUserDetail(user: UserWithRoles, links: ProfileLinks): Adm
       ...links.guardedStudentIds,
     ],
     teacherProfileId: links.teacherProfileId,
+    statusReason: user.statusReason,
+    statusChangedAt: user.statusChangedAt?.toISOString() ?? null,
+    guardianConsent: links.guardianConsent,
   };
 }

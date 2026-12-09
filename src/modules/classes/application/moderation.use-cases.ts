@@ -186,6 +186,32 @@ export class ModerationUseCases {
     };
   }
 
+  /** A new observer token for the moderator's own open observation of a live class. */
+  async refreshObserverToken(actor: Actor, logId: string): Promise<ObserverTokenView> {
+    const log = await this.ownLog(actor, logId);
+    if (log.endedAt) {
+      throw new InvalidStateError('observation-ended', 'This observation has ended.');
+    }
+    const session = await this.requireLiveSession(log.sessionId);
+    const identity = `observer-${log.id}`;
+    const token = await this.livekit.createToken({
+      room: roomName(session.id),
+      identity,
+      name: 'Observer',
+      metadata: JSON.stringify({ role: 'OBSERVER', monitoringLogId: log.id }),
+      ttlSeconds: OBSERVER_TOKEN_TTL_SECONDS,
+      mode: 'observer',
+    });
+    return {
+      url: this.livekit.publicUrl,
+      token,
+      room: roomName(session.id),
+      identity,
+      expiresAt: new Date(Date.now() + OBSERVER_TOKEN_TTL_SECONDS * 1000).toISOString(),
+      monitoringLogId: log.id,
+    };
+  }
+
   async saveNotes(actor: Actor, logId: string, notes: string): Promise<MonitoringLogView> {
     const log = await this.ownLog(actor, logId);
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -199,15 +225,27 @@ export class ModerationUseCases {
     return this.withName(updated);
   }
 
-  async endObservation(actor: Actor, logId: string): Promise<MonitoringLogView> {
+  async endObservation(
+    actor: Actor,
+    logId: string,
+    evaluation?: number,
+  ): Promise<MonitoringLogView> {
     const log = await this.ownLog(actor, logId);
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.monitoringLog.updateMany({
         where: { id: log.id, endedAt: null },
         data: { endedAt: new Date() },
       });
+      // The observer may rate the class as they leave or just after (PRD §21).
+      if (evaluation) {
+        await tx.monitoringLog.update({
+          where: { id: log.id },
+          data: { evaluationScore: evaluation },
+        });
+      }
       await this.record(tx, actor, 'class.observation_ended', log.sessionId, {
         monitoringLogId: log.id,
+        ...(evaluation ? { evaluation } : {}),
       });
       return tx.monitoringLog.findUniqueOrThrow({ where: { id: log.id } });
     });

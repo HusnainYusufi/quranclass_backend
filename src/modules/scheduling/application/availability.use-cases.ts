@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import type { Actor } from '../../../common/auth/principal.js';
 import {
+  ConflictError,
   ForbiddenError,
   InvalidInputError,
   InvalidStateError,
   NotFoundError,
 } from '../../../common/errors/domain-error.js';
 import type { AvailabilityException } from '../../../generated/prisma/client.js';
+import { EventBus } from '../../../infrastructure/events/event-bus.js';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service.js';
 import { AuditFacade } from '../../audit/index.js';
 import { type TeacherSummary, TeachersFacade } from '../../teachers/index.js';
@@ -16,7 +18,9 @@ import type {
   CreateExceptionBody,
   ExceptionView,
   PutAvailabilityBody,
+  SessionConflictView,
 } from '../scheduling.contracts.js';
+import { ConflictFinder } from './conflicts.js';
 
 const MAX_EXCEPTION_DAYS = 365;
 const DAY_MS = 86_400_000;
@@ -29,6 +33,8 @@ export class AvailabilityUseCases {
     private readonly repository: SchedulingRepository,
     private readonly teachers: TeachersFacade,
     private readonly audit: AuditFacade,
+    private readonly conflicts: ConflictFinder,
+    private readonly events: EventBus,
   ) {}
 
   async get(actor: Actor): Promise<AvailabilityView> {
@@ -84,6 +90,20 @@ export class AvailabilityUseCases {
     if (body.startsAt.getTime() > now + MAX_EXCEPTION_DAYS * DAY_MS) {
       throw new InvalidInputError('exception-too-far', 'Time off can be set up to a year ahead.');
     }
+    // Classes already booked in this time are not moved silently (PRD §8):
+    // the Ustad confirms, then both sides are asked to agree new times.
+    const clashes = await this.conflicts.inRange(
+      { teacherId: teacher.id },
+      { start: body.startsAt, end: body.endsAt },
+      'TIME_OFF',
+    );
+    if (clashes.length > 0 && !body.acknowledgeConflicts) {
+      throw new ConflictError(
+        'time-off-conflicts-classes',
+        'Booked classes fall in this time. Confirm to add it and ask to move them.',
+        { conflicts: clashes },
+      );
+    }
     const created = await this.prisma.$transaction(async (tx) => {
       const exception = await this.repository.createException(tx, {
         teacherId: teacher.id,
@@ -98,13 +118,26 @@ export class AvailabilityUseCases {
           action: 'availability.exception_added',
           entityType: 'teacher',
           entityId: teacher.id,
-          metadata: { exceptionId: exception.id, kind: body.kind },
+          metadata: { exceptionId: exception.id, kind: body.kind, conflicts: clashes.length },
         },
         tx,
       );
+      if (clashes.length > 0) {
+        await this.events.publish(tx, 'availability.sessions_conflict', {
+          teacherId: teacher.id,
+          source: 'TIME_OFF',
+          sessionIds: clashes.map((clash) => clash.sessionId),
+        });
+      }
       return exception;
     });
     return toExceptionView(created);
+  }
+
+  /** Upcoming classes that clash with time off or holidays and still need new times. */
+  async listConflicts(actor: Actor): Promise<SessionConflictView[]> {
+    const teacher = await this.ownTeacher(actor);
+    return this.conflicts.forTeacher(teacher.id);
   }
 
   async removeException(actor: Actor, exceptionId: string): Promise<void> {

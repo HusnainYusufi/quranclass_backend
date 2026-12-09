@@ -35,6 +35,25 @@ model ClassSession {
   /// Read model kept by the assessment.status_changed event (learning owns
   /// assessments); only ever moves forward.
   assessmentStatus   SessionAssessmentStatus @default(NONE) @map("assessment_status")
+  /// The Ustad ended the class from the room (PRD §10): who, when, and why
+  /// when it ended before the scheduled end.
+  endedById          String?                 @map("ended_by_id") @db.Uuid
+  endRequestedAt     DateTime?               @map("end_requested_at") @db.Timestamptz(3)
+  earlyEndReason     String?                 @map("early_end_reason")
+  earlyEndNote       String?                 @map("early_end_note")
+  /// Where the Ustad is in the lesson, shared live with the learner: a
+  /// reference (surah, ayah, page), never Quranic text.
+  readingPosition    Json?                   @map("reading_position")
+  /// Late-arrival notices already sent, so each goes out once (PRD §12).
+  lateNudgeSentAt    DateTime?               @map("late_nudge_sent_at") @db.Timestamptz(3)
+  lateAlertSentAt    DateTime?               @map("late_alert_sent_at") @db.Timestamptz(3)
+  /// A participant disputed the outcome; disputedStatus is the outcome before review.
+  disputedAt         DateTime?               @map("disputed_at") @db.Timestamptz(3)
+  disputedById       String?                 @map("disputed_by_id") @db.Uuid
+  disputeReason      String?                 @map("dispute_reason")
+  disputeDetails     String?                 @map("dispute_details")
+  disputedStatus     SessionStatus?          @map("disputed_status")
+  disputeTicketId    String?                 @map("dispute_ticket_id") @db.Uuid
   createdAt          DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -48,6 +67,9 @@ model ClassSession {
   monitoringLogs   MonitoringLog[]
   reschedules      RescheduleRequest[]
   qualitySamples   QualitySample[]
+  presencePings    ClassPresencePing[]
+  chatMessages     ClassChatMessage[]
+  joinAttempts     ClassJoinAttempt[]
   assignment       LessonAssignment?
   assessment       Assessment?
   earning          TeacherEarning?
@@ -102,10 +124,14 @@ model ConnectionEvent {
   occurredAt      DateTime        @map("occurred_at") @db.Timestamptz(3)
   /// The media server's event ID, to drop repeats.
   providerEventId String?         @unique @map("provider_event_id")
+  /// LiveKit's participant SID: one join and one leave each, whichever source
+  /// (webhook, room reconciliation, client presence) records it first.
+  participantSid  String?         @map("participant_sid")
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
 
   session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
+  @@unique([participantSid, type])
   @@index([sessionId, occurredAt])
   @@map("connection_events")
 }
@@ -136,6 +162,8 @@ model MonitoringLog {
   /// First safeguarding escalation from this observation, and the ticket it opened.
   escalatedAt        DateTime? @map("escalated_at") @db.Timestamptz(3)
   escalationTicketId String?   @map("escalation_ticket_id") @db.Uuid
+  /// Moderator's structured evaluation of the observed class, 1 to 5 (PRD §21 quality score).
+  evaluationScore    Int?      @map("evaluation_score") @db.SmallInt
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   session ClassSession @relation(fields: [sessionId], references: [id])
@@ -193,4 +221,69 @@ model QualitySample {
 
   @@index([sessionId, sampledAt])
   @@map("quality_samples")
+}
+
+/// Client presence heartbeats: a second attendance source when webhooks are
+/// lost (ARCHITECTURE §5.7). One row per LiveKit connection.
+model ClassPresencePing {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  sessionId      String          @map("session_id") @db.Uuid
+  userId         String          @map("user_id") @db.Uuid
+  role           ParticipantRole
+  participantSid String          @map("participant_sid")
+  firstSeenAt    DateTime        @map("first_seen_at") @db.Timestamptz(3)
+  lastSeenAt     DateTime        @map("last_seen_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, participantSid])
+  @@map("class_presence_pings")
+}
+
+/// In-class text chat (PRD §10). Every message passes through the API, so
+/// the log moderators review is complete; kept for classes.chatRetentionDays.
+model ClassChatMessage {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  sessionId  String          @map("session_id") @db.Uuid
+  senderId   String          @map("sender_id") @db.Uuid
+  senderRole ParticipantRole @map("sender_role")
+  /// Made by the client, so a retried send is stored once.
+  clientId   String          @map("client_id")
+  body       String
+  sentAt     DateTime        @default(now()) @map("sent_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, clientId])
+  @@index([sessionId, sentAt])
+  @@index([sentAt])
+  @@map("class_chat_messages")
+}
+
+/// One tap on "Join": how long it took to connect, and over which path
+/// (ARCHITECTURE §5.7 join P95; relay means TURN carried the media).
+model ClassJoinAttempt {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  sessionId      String          @map("session_id") @db.Uuid
+  userId         String          @map("user_id") @db.Uuid
+  role           ParticipantRole
+  /// CONNECTED or FAILED.
+  outcome        String
+  /// Tap to connected, in milliseconds; null when it failed.
+  joinMs         Int?            @map("join_ms")
+  errorCode      String?         @map("error_code")
+  /// host, srflx, prflx or relay.
+  candidateType  String?         @map("candidate_type")
+  /// udp, tcp or tls.
+  protocol       String?
+  /// The pre-join network check's verdict: good, fair, weak or failed.
+  networkVerdict String?         @map("network_verdict")
+  attemptedAt    DateTime        @map("attempted_at") @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([attemptedAt])
+  @@map("class_join_attempts")
 }

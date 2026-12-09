@@ -10,7 +10,16 @@ import type { LearnerInput } from '../students.contracts.js';
 const childInclude = {
   student: {
     include: {
-      user: { select: { id: true, fullName: true, dateOfBirth: true, gender: true } },
+      user: {
+        select: {
+          id: true,
+          fullName: true,
+          dateOfBirth: true,
+          gender: true,
+          keycloakId: true,
+          status: true,
+        },
+      },
     },
   },
 } satisfies Prisma.GuardianStudentInclude;
@@ -75,8 +84,49 @@ export class StudentRepository {
     });
   }
 
+  /** Children counted against the limit: archived profiles do not count. */
   countChildren(guardianUserId: string, tx: Tx): Promise<number> {
-    return tx.guardianStudent.count({ where: { guardian: { userId: guardianUserId } } });
+    return tx.guardianStudent.count({
+      where: { guardian: { userId: guardianUserId }, student: { archivedAt: null } },
+    });
+  }
+
+  /** The link between a parent and one child (by the child's user ID), or null. */
+  findChildLink(guardianUserId: string, childUserId: string, tx: Tx = this.prisma) {
+    return tx.guardianStudent.findFirst({
+      where: { guardian: { userId: guardianUserId }, student: { userId: childUserId } },
+      include: childInclude,
+    });
+  }
+
+  /**
+   * Open bookings and requests for these learners. A read of booking tables:
+   * the booking module depends on this one, so it cannot be called here.
+   */
+  async openBookingCount(
+    studentIds: readonly string[],
+    tx: Tx = this.prisma,
+    payerUserId?: string,
+  ): Promise<number> {
+    if (studentIds.length === 0 && !payerUserId) {
+      return 0;
+    }
+    const learners = { studentId: { in: [...studentIds] } };
+    const [bookings, requests] = await Promise.all([
+      tx.booking.count({
+        where: {
+          status: { in: ['AWAITING_PAYMENT', 'CONFIRMED', 'PAST_DUE'] },
+          OR: [learners, ...(payerUserId ? [{ payerId: payerUserId }] : [])],
+        },
+      }),
+      tx.bookingRequest.count({
+        where: {
+          status: 'PENDING',
+          OR: [learners, ...(payerUserId ? [{ requestedById: payerUserId }] : [])],
+        },
+      }),
+    ]);
+    return bookings + requests;
   }
 
   /** True when the user is a guardian of the student user. */

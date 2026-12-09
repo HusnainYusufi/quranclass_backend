@@ -31,7 +31,13 @@ describe('buildAgreementTerms', () => {
       },
       validity: { firstSessionOn: '2026-12-07', periodEndsOn: '2027-01-01', autoRenew: true },
       payment: { dueBy: new Date('2026-12-06T13:00:00Z') },
-      policy: { cancellationNoticeHours: 24, graceMinutes: 10, studentNoShowPaysTeacher: true },
+      policy: {
+        cancellationNoticeHours: 24,
+        rescheduleNoticeHours: 24,
+        graceMinutes: 10,
+        studentNoShowPaysTeacher: true,
+      },
+      document: { slug: 'booking-agreement', version: '2026-12-01', en: null, ur: null },
     });
     expect(Object.keys(terms)).toEqual([
       'version',
@@ -44,9 +50,54 @@ describe('buildAgreementTerms', () => {
       'cancellation',
       'missedClasses',
       'monitoring',
+      'policy',
+      'document',
     ]);
     expect(terms.schedule.sessionStarts).toEqual(['2026-12-07T13:00:00.000Z']);
     expect(terms.fees.renewal).toMatch(/same fee/);
     expect(terms.cancellation.terms).toMatch(/24-hour/);
+    expect(terms.policy.rescheduleNoticeHours).toBe(24);
+    expect(terms.document.en).toBeNull();
+  });
+
+  it('leaves the payment due time open in a preview', () => {
+    const terms = buildAgreementTerms({
+      version: 'v',
+      ustad: { teacherId: 't', displayName: 'U' },
+      learner: { studentId: 's', fullName: 'L' },
+      payer: { userId: 'p', fullName: 'P' },
+      course: {
+        specialization: 'NAZRA',
+        level: 'BEGINNER',
+        packageKey: 'single-30',
+        packageName: 'Single',
+        type: 'HOURLY',
+      },
+      schedule: {
+        timezone: 'Asia/Karachi',
+        durationMinutes: 30,
+        weeklySlots: [],
+        sessionStarts: [],
+        sessionsPerPeriod: 1,
+      },
+      fees: {
+        currency: 'PKR',
+        subtotalMinor: 1,
+        discountMinor: 0,
+        totalMinor: 1,
+        couponCode: null,
+      },
+      validity: { firstSessionOn: '2026-12-07', periodEndsOn: '2026-12-07', autoRenew: false },
+      payment: { dueBy: null },
+      policy: {
+        cancellationNoticeHours: 12,
+        rescheduleNoticeHours: 12,
+        graceMinutes: 5,
+        studentNoShowPaysTeacher: false,
+      },
+      document: { slug: 'booking-agreement', version: 'v', en: null, ur: null },
+    });
+    expect(terms.payment.dueBy).toBeNull();
+    expect(terms.fees.renewal).toBeNull();
   });
 });
